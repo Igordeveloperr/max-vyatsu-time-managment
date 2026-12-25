@@ -22,6 +22,13 @@ services:
       Ai__Endpoint: "${Ai__Endpoint:-}"
       Ai__ApiKey: "${Ai__ApiKey:-}"
       Ai__Model: "${Ai__Model:-}"
+      Ai__DailyRequestLimit: "${Ai__DailyRequestLimit:-30}"
+      Ai__PerUserDailyRequestLimit: "${Ai__PerUserDailyRequestLimit:-10}"
+      Ai__DailyTokenLimit: "${Ai__DailyTokenLimit:-50000}"
+      Ai__RequestsPerMinute: "${Ai__RequestsPerMinute:-6}"
+      Ai__MaxOutputTokens: "${Ai__MaxOutputTokens:-600}"
+      Ai__MaxInputCharacters: "${Ai__MaxInputCharacters:-16000}"
+      Ai__QueueTimeoutSeconds: "${Ai__QueueTimeoutSeconds:-5}"
     volumes:
       - api-data:/app/data
     networks:

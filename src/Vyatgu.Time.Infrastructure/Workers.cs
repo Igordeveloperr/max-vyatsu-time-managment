@@ -5,6 +5,8 @@ using Vyatgu.Time.Core;
 
 namespace Vyatgu.Time.Infrastructure;
 
+public sealed record MaxReplyEnvelope(string Text, Guid? ProposalId = null);
+
 public sealed class MaxPollingWorker(MaxClient max, MaxOptions options, SqliteWorkspaceStore store,
     Assistant assistant, ILogger<MaxPollingWorker> logger) : BackgroundService
 {
@@ -72,23 +74,40 @@ public sealed class MaxPollingWorker(MaxClient max, MaxOptions options, SqliteWo
                         logger.LogInformation("MAX skipped event: reason={Reason}.", reason);
                         continue;
                     }
-                    var (userId, text, eventId) = incoming;
+                    var userId = incoming.UserId;
+                    var text = incoming.Text;
+                    var eventId = incoming.EventId;
                     if (await store.WasProcessedAsync(eventId, stoppingToken))
                     { logger.LogInformation("MAX skipped event: reason=already_processed."); continue; }
                     logger.LogInformation("MAX handling event: kind={Kind}.", reason);
-                    var replyKey = "max.reply:" + eventId;
-                    var answer = await store.GetRuntimeAsync(replyKey, stoppingToken);
-                    if (answer is null)
+                    var replyKey = "max.reply.v3:" + eventId;
+                    var cached = await store.GetRuntimeAsync(replyKey, stoppingToken);
+                    MaxReplyEnvelope answer;
+                    if (cached is null)
                     {
-                        try { answer = (await assistant.ReplyAsync(userId, text, stoppingToken)).Text; }
-                        catch (DomainException ex) { answer = ex.Message; }
-                        catch (JsonException) { answer = "Не удалось разобрать ответ ИИ. Уточни запрос."; }
+                        try
+                        {
+                            var reply = await assistant.ReplyAsync(userId, text, stoppingToken, eventId);
+                            answer = new(reply.Text, reply.Preview?.Proposal.Id ?? reply.ConfirmationId);
+                        }
+                        catch (DomainException ex) { answer = new(ex.Message); }
+                        catch (JsonException) { answer = new("Не удалось разобрать ответ ИИ. Уточни запрос."); }
                         catch (Exception ex) when (ex is KeyNotFoundException or InvalidOperationException or FormatException)
-                        { answer = "ИИ вернул неполные параметры. Уточни запрос; изменения не применены."; }
-                        await store.SetRuntimeAsync(replyKey, answer, stoppingToken);
+                        { answer = new("ИИ вернул неполные параметры. Уточни запрос; изменения не применены."); }
+                        await store.SetRuntimeAsync(replyKey, JsonDefaults.Serialize(answer), stoppingToken);
                     }
+                    else answer = JsonDefaults.Deserialize<MaxReplyEnvelope>(cached);
                     stage = "send_message";
-                    await max.SendAsync(userId, answer, stoppingToken);
+                    if (incoming.CallbackId is { } callbackId)
+                    {
+                        try { await max.AnswerCallbackAsync(callbackId, stoppingToken); }
+                        catch (MaxRequestException ex) when (ex.StatusCode is System.Net.HttpStatusCode.BadRequest or System.Net.HttpStatusCode.NotFound)
+                        {
+                            // An expired callback must not block delivery of the saved result or the polling cursor.
+                            logger.LogWarning("MAX callback acknowledgement unavailable; continuing with the saved reply; http_status={Status}.", (int)ex.StatusCode);
+                        }
+                    }
+                    await max.SendAsync(userId, answer.Text, stoppingToken, answer.ProposalId);
                     await store.MarkProcessedAsync(eventId, stoppingToken);
                     logger.LogInformation("MAX reply sent and event acknowledged.");
                     stage = "process_update";

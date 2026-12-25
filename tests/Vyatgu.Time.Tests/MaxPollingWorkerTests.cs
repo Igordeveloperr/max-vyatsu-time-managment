@@ -9,7 +9,7 @@ namespace Vyatgu.Time.Tests;
 
 public class MaxPollingWorkerTests
 {
-    private sealed class Handler(bool initialWebhook) : HttpMessageHandler
+    private sealed class Handler(bool initialWebhook, Guid? expiredCallbackProposal) : HttpMessageHandler
     {
         public TaskCompletionSource<bool> Acknowledged { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public string? SentText { get; private set; }
@@ -41,13 +41,23 @@ public class MaxPollingWorkerTests
                 SentText = document.RootElement.GetProperty("text").GetString();
                 return Json("""{"message":{}}""");
             }
+            if (path == "/answers") return new(HttpStatusCode.BadRequest)
+                { Content = new StringContent("{\"code\":\"callback.expired\"}") };
             Assert.False(webhookActive);
             if (Interlocked.Increment(ref polls) == 1)
+            {
+                if (expiredCallbackProposal is { } proposalId) return Json(JsonSerializer.Serialize(new
+                {
+                    updates = new[] { new { update_type = "message_callback", callback = new
+                    { callback_id = "expired-test", user = new { user_id = 42 }, payload = "confirm:" + proposalId } } },
+                    marker = 12345
+                }));
                 return Json("""
                     {"updates":[{"update_type":"message_created","message":{
                     "recipient":{"chat_type":"dialog"},"sender":{"user_id":42,"is_bot":false},
                     "body":{"mid":"integration-message","text":"/help"}}}],"marker":12345}
                     """);
+            }
             Assert.Contains("marker=12345", request.RequestUri.Query);
             Acknowledged.TrySetResult(true);
             await Task.Delay(Timeout.InfiniteTimeSpan, ct);
@@ -58,25 +68,33 @@ public class MaxPollingWorkerTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task PollingReceivesCommandSendsReplyAndAdvancesCursor(bool initialWebhook)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task PollingReceivesCommandSendsReplyAndAdvancesCursor(bool initialWebhook, bool expiredCallback)
     {
         var database = Path.Combine(Path.GetTempPath(), $"vyatgu-polling-{Guid.NewGuid():N}.db");
         var store = new SqliteWorkspaceStore($"Data Source={database};Pooling=False");
         await store.InitializeAsync();
-        using var handler = new Handler(initialWebhook);
+        var service = new WorkspaceService(store, TimeProvider.System);
+        Guid? proposalId = expiredCallback ? (await service.PreviewAsync(42, new("note.upsert",
+            Note: new(Guid.Empty, "Callback test")), default)).Proposal.Id : null;
+        using var handler = new Handler(initialWebhook, proposalId);
         using var http = new HttpClient(handler) { BaseAddress = new("https://example.test/") };
         using var aiHttp = new HttpClient();
         var options = new MaxOptions { Enabled = true, Token = "synthetic-test-token" };
-        var assistant = new Assistant(aiHttp, new(), new(store, TimeProvider.System), TimeProvider.System);
+        var aiOptions = new AiOptions();
+        using var gate = new AiRequestGate(store, aiOptions, TimeProvider.System);
+        var assistant = new Assistant(aiHttp, aiOptions, new(store, TimeProvider.System), TimeProvider.System,
+            store, gate, new(store, TimeProvider.System));
         using var worker = new MaxPollingWorker(new(http, options), options, store, assistant, NullLogger<MaxPollingWorker>.Instance);
         try
         {
             await worker.StartAsync(default);
             await handler.Acknowledged.Task.WaitAsync(TimeSpan.FromSeconds(10));
-            Assert.Contains("ВятГУ Time", handler.SentText);
-            Assert.True(await store.WasProcessedAsync("message:integration-message", default));
+            Assert.Contains(expiredCallback ? "сохранены" : "ВятГУ Time", handler.SentText);
+            Assert.True(await store.WasProcessedAsync(expiredCallback ? "callback:expired-test" : "message:integration-message", default));
+            if (expiredCallback) Assert.Single((await service.GetAsync(42, default)).Notes);
             Assert.Equal("12345", await store.GetRuntimeAsync("max.marker", default));
             Assert.Equal(initialWebhook, handler.WebhookRemoved);
         }

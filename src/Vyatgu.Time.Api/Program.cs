@@ -8,6 +8,10 @@ var builder = WebApplication.CreateBuilder(args);
 var max = builder.Configuration.GetSection("Max").Get<MaxOptions>() ?? new();
 var ai = builder.Configuration.GetSection("Ai").Get<AiOptions>() ?? new();
 if (!Enum.IsDefined(ai.Provider)) throw new InvalidOperationException("Ai:Provider is invalid.");
+if (ai.DailyRequestLimit < 1 || ai.PerUserDailyRequestLimit < 1 || ai.DailyTokenLimit < 1000 ||
+    ai.RequestsPerMinute < 1 || ai.MaxOutputTokens is < 64 or > 4096 || ai.MaxInputCharacters is < 4000 or > 64000 ||
+    ai.QueueTimeoutSeconds is < 1 or > 30)
+    throw new InvalidOperationException("Invalid AI budget or queue limits.");
 if (max.Enabled && string.IsNullOrWhiteSpace(max.Token)) throw new InvalidOperationException("Max:Token is required when polling is enabled.");
 if (!Uri.TryCreate(max.BaseUrl, UriKind.Absolute, out var maxUri) || maxUri.Scheme != "https")
     throw new InvalidOperationException("Max:BaseUrl must be HTTPS.");
@@ -23,6 +27,8 @@ builder.Services.AddSingleton(new SqliteWorkspaceStore(new Microsoft.Data.Sqlite
 { DataSource = databasePath, DefaultTimeout = 10 }.ToString()));
 builder.Services.AddSingleton<IWorkspaceStore>(sp => sp.GetRequiredService<SqliteWorkspaceStore>());
 builder.Services.AddSingleton<WorkspaceService>();
+builder.Services.AddSingleton<AiRequestGate>();
+builder.Services.AddSingleton<ConversationCoordinator>();
 builder.Services.AddSingleton<IScheduleSource, DemoScheduleSource>();
 builder.Services.AddHttpClient<MaxClient>(client => { client.BaseAddress = maxUri; client.Timeout = TimeSpan.FromSeconds(45); });
 builder.Services.AddHttpClient<Assistant>(client => client.Timeout = TimeSpan.FromSeconds(60));
@@ -112,7 +118,9 @@ api.MapGet("/notes", async (string? query, HttpContext context, WorkspaceService
     Results.Ok((await service.GetAsync(User(context), ct)).Notes.Where(n => string.IsNullOrWhiteSpace(query) ||
         n.Text.Contains(query, StringComparison.OrdinalIgnoreCase))));
 api.MapPost("/assistant", async (AssistantRequest request, HttpContext context, Assistant assistant, CancellationToken ct) =>
-    Results.Ok(await assistant.ReplyAsync(User(context), request.Message, ct)));
+    Results.Ok(await assistant.ReplyAsync(User(context), request.Message, ct, request.RequestId)));
+api.MapGet("/assistant/usage", async (HttpContext context, SqliteWorkspaceStore store, AiOptions options, TimeProvider clock, CancellationToken ct) =>
+    Results.Ok(await store.AiUsageAsync(User(context), options, clock.GetUtcNow(), ct)));
 
 // Source refresh is an observation, not a mutation of the personal plan. It cannot move work blocks.
 api.MapPost("/schedule/refresh", async (ScheduleRequest request, HttpContext context,
@@ -130,5 +138,5 @@ app.Run();
 
 public sealed record PlanningRequest(DateTimeOffset From, DateTimeOffset To, Guid[]? TaskIds = null);
 public sealed record ScheduleRequest(DateTimeOffset From, DateTimeOffset To);
-public sealed record AssistantRequest(string Message);
+public sealed record AssistantRequest(string Message, string? RequestId = null);
 public partial class Program;

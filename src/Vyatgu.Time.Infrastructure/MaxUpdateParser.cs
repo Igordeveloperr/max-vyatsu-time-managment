@@ -2,7 +2,7 @@ using System.Text.Json;
 
 namespace Vyatgu.Time.Infrastructure;
 
-public sealed record IncomingMaxMessage(long UserId, string Text, string EventId);
+public sealed record IncomingMaxMessage(long UserId, string Text, string EventId, string? CallbackId = null);
 
 public static class MaxUpdateParser
 {
@@ -10,6 +10,18 @@ public static class MaxUpdateParser
     {
         reason = "unsupported_event";
         if (!update.TryGetProperty("update_type", out var type)) { reason = "missing_update_type"; return null; }
+        if (type.GetString() == "message_callback")
+        {
+            var callback = update.GetProperty("callback");
+            var payload = callback.TryGetProperty("payload", out var data) ? data.GetString() : null;
+            var parts = payload?.Split(':', 2);
+            if (parts is not { Length: 2 } || parts[0] is not ("confirm" or "reject" or "edit") || !Guid.TryParse(parts[1], out var id))
+            { reason = "unsupported_callback"; return null; }
+            var callbackId = callback.GetProperty("callback_id").GetString()!;
+            reason = "accepted_callback";
+            return new(callback.GetProperty("user").GetProperty("user_id").GetInt64(),
+                $"/{parts[0]} {id}", "callback:" + callbackId, callbackId);
+        }
         if (type.GetString() == "bot_started")
         {
             var id = update.GetProperty("user").GetProperty("user_id").GetInt64();

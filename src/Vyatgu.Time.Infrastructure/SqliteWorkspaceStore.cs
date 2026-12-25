@@ -1,5 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.Encodings.Web;
+using System.Text.Unicode;
 using Microsoft.Data.Sqlite;
 using Vyatgu.Time.Core;
 
@@ -8,7 +10,7 @@ namespace Vyatgu.Time.Infrastructure;
 public static class JsonDefaults
 {
     public static JsonSerializerOptions Options { get; } = new(JsonSerializerDefaults.Web)
-    { Converters = { new JsonStringEnumConverter() } };
+    { Encoder = JavaScriptEncoder.Create(UnicodeRanges.All), Converters = { new JsonStringEnumConverter() } };
     public static string Serialize<T>(T value) => JsonSerializer.Serialize(value, Options);
     public static T Deserialize<T>(string value) => JsonSerializer.Deserialize<T>(value, Options)
         ?? throw new InvalidOperationException("Stored JSON is null.");
@@ -16,7 +18,7 @@ public static class JsonDefaults
 
 // A user's bounded workspace is one consistency boundary. CAS revision and a transaction protect
 // previews, schedule refreshes and writes from the bot and mini-app. No process-local locks.
-public sealed class SqliteWorkspaceStore(string connectionString) : IWorkspaceStore
+public sealed partial class SqliteWorkspaceStore(string connectionString) : IWorkspaceStore
 {
     public async Task InitializeAsync(CancellationToken ct = default)
     {
@@ -34,6 +36,7 @@ public sealed class SqliteWorkspaceStore(string connectionString) : IWorkspaceSt
             PRAGMA user_version=1;
             """;
         await command.ExecuteNonQueryAsync(ct);
+        await InitializeAssistantAsync(db, ct);
     }
 
     private async Task<SqliteConnection> OpenAsync(CancellationToken ct)

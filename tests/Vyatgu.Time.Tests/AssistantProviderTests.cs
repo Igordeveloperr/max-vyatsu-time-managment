@@ -43,11 +43,13 @@ public class AssistantProviderTests
         await store.InitializeAsync();
         using var http = new HttpClient(new Handler(provider, status));
         var service = new WorkspaceService(store, TimeProvider.System);
-        var assistant = new Assistant(http, new()
+        var options = new AiOptions
         {
             Provider = provider, Endpoint = "https://example.test/chat/completions",
             Model = "GigaChat-2-Pro", ApiKey = "synthetic-access-token"
-        }, service, TimeProvider.System);
+        };
+        using var gate = new AiRequestGate(store, options, TimeProvider.System);
+        var assistant = new Assistant(http, options, service, TimeProvider.System, store, gate, new(store, TimeProvider.System));
         try
         {
             var reply = await assistant.ReplyAsync(42, "Подготовка к семинару", default);

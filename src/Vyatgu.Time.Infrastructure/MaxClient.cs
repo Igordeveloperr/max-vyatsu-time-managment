@@ -14,7 +14,7 @@ public sealed class MaxClient(HttpClient http, MaxOptions options)
 {
     public async Task<JsonDocument> PollAsync(string? marker, CancellationToken ct)
     {
-        var path = "updates?timeout=30&limit=100&types=message_created,bot_started";
+        var path = "updates?timeout=30&limit=100&types=message_created,bot_started,message_callback";
         if (marker is not null) path += "&marker=" + Uri.EscapeDataString(marker);
         return await RequestAsync(HttpMethod.Get, path, null, "get_updates", ct);
     }
@@ -39,12 +39,37 @@ public sealed class MaxClient(HttpClient http, MaxOptions options)
             "subscriptions?url=" + Uri.EscapeDataString(url), null, "delete_subscription", ct);
     }
 
-    public async Task SendAsync(long userId, string text, CancellationToken ct)
+    public async Task AnswerCallbackAsync(string callbackId, CancellationToken ct)
     {
+        using var response = await RequestAsync(HttpMethod.Post, "answers?callback_id=" + Uri.EscapeDataString(callbackId),
+            new { notification = "Обработано" }, "answer_callback", ct);
+    }
+
+    public async Task SendAsync(long userId, string text, CancellationToken ct, Guid? proposalId = null)
+    {
+        var first = true;
         foreach (var part in text.Chunk(3500))
         {
-            using var response = await RequestAsync(HttpMethod.Post, $"messages?user_id={userId}", new { text = new string(part) }, "send_message", ct);
-            await Task.Delay(50, ct);
+            var body = new Dictionary<string, object?> { ["text"] = new string(part) };
+            if (first && proposalId is { } id)
+                body["attachments"] = new[]
+                {
+                    new { type = "inline_keyboard", payload = new { buttons = new[]
+                    {
+                        new[]
+                        {
+                            new { type = "callback", text = "Применить", payload = "confirm:" + id },
+                            new { type = "callback", text = "Изменить", payload = "edit:" + id }
+                        },
+                        new[]
+                        {
+                            new { type = "callback", text = "Отмена", payload = "reject:" + id }
+                        }
+                    } } }
+                };
+            using var response = await RequestAsync(HttpMethod.Post, $"messages?user_id={userId}", body, "send_message", ct);
+            first = false;
+            await Task.Delay(550, ct);
         }
     }
 

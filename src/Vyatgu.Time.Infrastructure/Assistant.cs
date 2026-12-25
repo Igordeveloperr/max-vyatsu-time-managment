@@ -1,5 +1,3 @@
-using System.Net.Http.Headers;
-using System.Net.Http.Json;
 using System.Text.Json;
 using Vyatgu.Time.Core;
 
@@ -13,17 +11,28 @@ public sealed class AiOptions
     public string Endpoint { get; set; } = "";
     public string ApiKey { get; set; } = "";
     public string Model { get; set; } = "";
+    public int DailyRequestLimit { get; set; } = 30;
+    public int PerUserDailyRequestLimit { get; set; } = 10;
+    public int DailyTokenLimit { get; set; } = 50000;
+    public int RequestsPerMinute { get; set; } = 6;
+    public int MaxOutputTokens { get; set; } = 600;
+    public int MaxInputCharacters { get; set; } = 16000;
+    public int QueueTimeoutSeconds { get; set; } = 5;
 }
-public sealed record AssistantReply(string Text, Preview? Preview = null, object? Data = null);
+public sealed record AssistantReply(string Text, Preview? Preview = null, object? Data = null, Guid? ConfirmationId = null);
 
-public sealed class Assistant(HttpClient http, AiOptions options, WorkspaceService service, TimeProvider clock)
+public sealed partial class Assistant(HttpClient http, AiOptions options, WorkspaceService service, TimeProvider clock,
+    SqliteWorkspaceStore store, AiRequestGate gate, ConversationCoordinator conversations, IScheduleSource? scheduleSource = null)
 {
-    public async Task<AssistantReply> ReplyAsync(long userId, string message, CancellationToken ct)
+    private async Task<AssistantReply> ReplyCoreAsync(long userId, string message, ConversationState conversation,
+        string requestId, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(message) || message.Length > 8000)
             throw new DomainException("message", "Сообщение должно содержать от 1 до 8000 символов.");
         var pieces = message.Trim().Split(' ', 2);
         var command = pieces[0].ToLowerInvariant();
+        if (message.Trim().ToLowerInvariant() is "привет" or "здравствуй" or "здравствуйте")
+            return new("Привет! Я помогу с задачами и планом. /setup — начать настройку, /help — команды.");
         if (command is "/confirm" or "/reject")
         {
             if (pieces.Length != 2 || !Guid.TryParse(pieces[1], out var id))
@@ -32,13 +41,33 @@ public sealed class Assistant(HttpClient http, AiOptions options, WorkspaceServi
             await service.ConfirmAsync(userId, id, ct);
             return new("Подтверждённые изменения сохранены.");
         }
-        if (command is "/start" or "/help") return new(
-            "ВятГУ Time: /today — день, /tasks — задачи, /task название|минуты|категория — подготовить задачу. " +
-            "Изменения применяются только через /confirm ID; /reject ID отменяет предложение. " +
-            "Свободные запросы доступны после настройки ИИ. Расписание первой версии — демонстрационное.");
+        if (command is "/start" or "/help") return new(Help);
         var state = await service.GetAsync(userId, ct);
         if (command == "/tasks") return new(state.Tasks.Count == 0 ? "Задач пока нет." :
-            string.Join('\n', state.Tasks.Select(t => $"{t.Id}: {t.Title} — {t.EstimateMinutes} мин., {t.State}")));
+            string.Join('\n', state.Tasks.Take(30).Select(t => $"{t.Id}: {t.Title} — {t.EstimateMinutes} мин., {t.State}")) +
+            (state.Tasks.Count > 30 ? $"\nПоказаны первые 30 из {state.Tasks.Count} задач." : ""));
+        if (command == "/ai")
+        {
+            var usage = await store.AiUsageAsync(userId, options, clock.GetUtcNow(), ct);
+            return new($"ИИ за сегодня (UTC): общий лимит {usage.GlobalCalls}/{usage.DailyCallLimit} запросов; " +
+                $"ваш лимит {usage.UserCalls}/{usage.UserCallLimit}; учтено/зарезервировано {usage.ChargedTokens}/{usage.DailyTokenLimit} токенов. " +
+                "Эта команда не обращается к провайдеру.", Data: usage);
+        }
+        if (command == "/settings") return new(DescribePreferences(state.Preferences));
+        if (command == "/schedule")
+        {
+            var source = scheduleSource ?? new DemoScheduleSource();
+            var zone = Calendar.Zone(state.Preferences.TimeZoneId);
+            var day = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(clock.GetUtcNow(), zone).DateTime);
+            var from = Calendar.At(day, TimeOnly.MinValue, zone);
+            var to = Calendar.At(day.AddDays(14), TimeOnly.MinValue, zone);
+            var lessons = await source.FetchAsync(state, from, to, ct);
+            await store.SaveScheduleAsync(userId, lessons, source.Name, from, to, clock.GetUtcNow(), ct);
+            return new($"Загружено занятий: {lessons.Length}. Источник: {source.Name}. Личный план не переносился. /today — посмотреть день.");
+        }
+        if (command is "/free" or "/week" or "/plan" or "/statistics" ||
+            message.Trim().ToLowerInvariant() is "план на сегодня" or "план на неделю")
+            return await LocalPlanningAsync(userId, state, message, ct);
         if (command == "/today")
         {
             var zone = Calendar.Zone(state.Preferences.TimeZoneId);
@@ -58,6 +87,7 @@ public sealed class Assistant(HttpClient http, AiOptions options, WorkspaceServi
                 Math.Min(30, minutes), []);
             return await ProposeAsync(userId, new("task.upsert", Task: task), ct);
         }
+        if (message.StartsWith('/')) return new("Неизвестная команда.\n" + Help);
         if (string.IsNullOrWhiteSpace(options.Endpoint) || string.IsNullOrWhiteSpace(options.Model))
             return new("ИИ-провайдер пока не настроен. Доступны /help и функции HTTP API.");
 
@@ -81,27 +111,20 @@ public sealed class Assistant(HttpClient http, AiOptions options, WorkspaceServi
             Точные интервалы, свободное время, нагрузку и размещение вычисляет ядро, не придумывай результаты расчётов.
             Если требуется изменить настройки, сначала получи все необходимые значения; не стирай имеющиеся.
             """;
-        using var request = new HttpRequestMessage(HttpMethod.Post, options.Endpoint);
-        if (!string.IsNullOrWhiteSpace(options.ApiKey)) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", options.ApiKey);
-        request.Content = JsonContent.Create(new
+        var context = BuildContext(state, conversation, message);
+        var history = conversation.History.ToList();
+        object Payload() => new
         {
-            model = options.Model, temperature = 0,
+            model = options.Model, temperature = 0, max_tokens = options.MaxOutputTokens,
             response_format = AiResponseFormat.Create(options.Provider),
-            messages = new[]
-            {
-                new { role = "system", content = system },
-                new { role = "user", content = JsonDefaults.Serialize(new { now = clock.GetUtcNow(), workspace = state, message }) }
-            }
-        });
-        using var response = await http.SendAsync(request, ct);
-        if (response.StatusCode == System.Net.HttpStatusCode.Unauthorized)
-            return new("ИИ отклонил токен доступа. Для GigaChat обновите access_token и пересоздайте контейнер; токен действует 30 минут.");
-        if (response.StatusCode == System.Net.HttpStatusCode.TooManyRequests)
-            return new("Сейчас достигнут лимит запросов к ИИ. Попробуйте немного позже.");
-        response.EnsureSuccessStatusCode();
-        using var json = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
-        var content = json.RootElement.GetProperty("choices")[0].GetProperty("message").GetProperty("content").GetString();
-        using var reply = JsonDocument.Parse(content ?? "{}");
+            messages = new[] { new ChatTurn("system", system) }.Concat(history)
+                .Append(new("user", JsonDefaults.Serialize(context))).Select(t => new { role = t.Role, content = t.Content }).ToArray()
+        };
+        while (history.Count > 0 && JsonDefaults.Serialize(Payload()).Length > options.MaxInputCharacters)
+            history.RemoveAt(0);
+        var completion = await gate.CompleteAsync(http, userId, requestId, Payload(), ct);
+        if (completion.Error is { } error) return new(error);
+        using var reply = JsonDocument.Parse(completion.Content!);
         if (reply.RootElement.TryGetProperty("query", out var query) && query.ValueKind == JsonValueKind.Object)
         {
             var action = query.GetProperty("action").GetString();
@@ -112,7 +135,8 @@ public sealed class Assistant(HttpClient http, AiOptions options, WorkspaceServi
                 var estimate = Planner.Estimate(state, category, discipline);
                 return new($"Предлагаю {estimate.Minutes} мин. Исторических примеров: {estimate.SampleCount}. {estimate.Basis}", Data: estimate);
             }
-            if (action == "notes") return new(string.Join('\n', state.Notes.Select(n => n.Text)), Data: state.Notes);
+            if (action == "notes") return new(state.Notes.Count == 0 ? "Заметок пока нет." :
+                string.Join('\n', state.Notes.Take(20).Select(n => n.Text)), Data: state.Notes.Take(20).ToArray());
             if (action == "adaptation")
             {
                 var suggestions = Analytics.Suggest(state);
@@ -152,7 +176,8 @@ public sealed class Assistant(HttpClient http, AiOptions options, WorkspaceServi
         if (reply.RootElement.TryGetProperty("change", out var change) && change.ValueKind == JsonValueKind.Object)
             return await ProposeAsync(userId, change.Deserialize<ChangeRequest>(JsonDefaults.Options)
                 ?? throw new DomainException("ai_response", "ИИ вернул неполное предложение."), ct);
-        return new(reply.RootElement.TryGetProperty("text", out var text) ? text.GetString() ?? "Уточни запрос." : "Уточни запрос.");
+        var answer = reply.RootElement.TryGetProperty("text", out var text) ? text.GetString() : null;
+        return new(string.IsNullOrWhiteSpace(answer) ? "Уточни запрос." : answer);
     }
 
     private async Task<AssistantReply> ProposeAsync(long userId, ChangeRequest request, CancellationToken ct)
@@ -161,7 +186,6 @@ public sealed class Assistant(HttpClient http, AiOptions options, WorkspaceServi
         var warnings = string.Join('\n', preview.Conflicts.Select(c => c.Message));
         var plan = preview.Plan is { } p ? string.Join('\n', p.Blocks.Select(b => $"{b.Start:O} — {b.End:O}: {b.Title}")) +
             "\n" + string.Join('\n', p.Unscheduled.Select(u => $"Не размещено {u.MissingMinutes} мин.: {u.Reason}")) : "";
-        return new($"{preview.Proposal.Summary}\n{plan}\n{warnings}\n" +
-            $"Применить: /confirm {preview.Proposal.Id}\nОтменить: /reject {preview.Proposal.Id}", preview);
+        return new($"{preview.Proposal.Summary}\n{plan}\n{warnings}\nПрименить изменения? Используйте кнопки или ответьте «да» / «нет».", preview);
     }
 }
