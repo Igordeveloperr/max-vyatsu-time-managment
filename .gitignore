@@ -61,3 +61,5 @@ reference/
 *.db
 *.db-wal
 *.db-shm
+
+*.bat
