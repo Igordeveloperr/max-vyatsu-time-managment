@@ -1,0 +1,3 @@
+
+# Preserve pinned certificate bytes on Windows and Linux.
+certificates/*.crt -text

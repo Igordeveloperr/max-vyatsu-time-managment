@@ -1,0 +1,10 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Vyatgu.Time.Core/Vyatgu.Time.Core.csproj" />
+    <Project Path="src/Vyatgu.Time.Infrastructure/Vyatgu.Time.Infrastructure.csproj" />
+    <Project Path="src/Vyatgu.Time.Api/Vyatgu.Time.Api.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Vyatgu.Time.Tests/Vyatgu.Time.Tests.csproj" />
+  </Folder>
+</Solution>
