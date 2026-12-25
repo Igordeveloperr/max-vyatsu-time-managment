@@ -5,8 +5,11 @@ using Vyatgu.Time.Core;
 
 namespace Vyatgu.Time.Infrastructure;
 
+public enum AiProvider { OpenAiCompatible, GigaChat }
+
 public sealed class AiOptions
 {
+    public AiProvider Provider { get; set; } = AiProvider.OpenAiCompatible;
     public string Endpoint { get; set; } = "";
     public string ApiKey { get; set; } = "";
     public string Model { get; set; } = "";
@@ -83,7 +86,7 @@ public sealed class Assistant(HttpClient http, AiOptions options, WorkspaceServi
         request.Content = JsonContent.Create(new
         {
             model = options.Model, temperature = 0,
-            response_format = new { type = "json_object" },
+            response_format = AiResponseFormat.Create(options.Provider),
             messages = new[]
             {
                 new { role = "system", content = system },
@@ -91,6 +94,10 @@ public sealed class Assistant(HttpClient http, AiOptions options, WorkspaceServi
             }
         });
         using var response = await http.SendAsync(request, ct);
+        if (response.StatusCode == System.Net.HttpStatusCode.Unauthorized)
+            return new("ИИ отклонил токен доступа. Для GigaChat обновите access_token и пересоздайте контейнер; токен действует 30 минут.");
+        if (response.StatusCode == System.Net.HttpStatusCode.TooManyRequests)
+            return new("Сейчас достигнут лимит запросов к ИИ. Попробуйте немного позже.");
         response.EnsureSuccessStatusCode();
         using var json = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
         var content = json.RootElement.GetProperty("choices")[0].GetProperty("message").GetProperty("content").GetString();

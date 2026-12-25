@@ -257,3 +257,28 @@ runtime_state (ключ max.webhook_backup:...), затем удаляет по�
 reply sent and event acknowledged. Пропуски имеют reason (например, bot_sender,
 not_direct_dialog, no_text, already_processed). Раз в четыре пустых опроса выводится
 heartbeat. ID пользователя, текст и webhook URL в этих строках отсутствуют.
+
+## Прямой GigaChat API
+
+Настройки .env для прямого подключения к Сберу с уже полученным access_token:
+
+```dotenv
+Ai__Provider=GigaChat
+Ai__Endpoint=https://api.giga.chat/v1/chat/completions
+Ai__ApiKey=ACCESS_TOKEN
+Ai__Model=GigaChat-2-Pro
+```
+
+ApiKey содержит только access_token, без префикса Bearer. Client ID, Client Secret,
+scope и Authorization key не нужны для запросов с готовым токеном. Токен действует
+30 минут; автоматическое OAuth-обновление ещё не реализовано. После его замены
+нужно пересоздать контейнер: docker compose up -d --force-recreate api.
+
+Режим GigaChat использует native response_format=json_schema со схемой поля text
+и предложений change/query. Остальные провайдеры сохраняют режим json_object.
+Неуспешная авторизация и превышение квоты возвращают понятный ответ в чат, без
+вывода секретов. TLS использует сертификат, уже установленный в Docker-образе.
+
+Документация схемы: https://developers.sber.ru/docs/ru/gigachat/guides/structured-output
+Живое подключение требует действительного токена и доступной модели; тесты
+протокола не заменяют проверку у провайдера.

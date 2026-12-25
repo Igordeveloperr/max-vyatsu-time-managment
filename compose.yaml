@@ -18,6 +18,7 @@ services:
       Max__Enabled: "${Max__Enabled:-false}"
       Max__Token: "${Max__Token:-}"
       Max__BaseUrl: "${Max__BaseUrl:-https://platform-api2.max.ru/}"
+      Ai__Provider: "${Ai__Provider:-OpenAiCompatible}"
       Ai__Endpoint: "${Ai__Endpoint:-}"
       Ai__ApiKey: "${Ai__ApiKey:-}"
       Ai__Model: "${Ai__Model:-}"

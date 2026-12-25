@@ -7,6 +7,7 @@ using Vyatgu.Time.Infrastructure;
 var builder = WebApplication.CreateBuilder(args);
 var max = builder.Configuration.GetSection("Max").Get<MaxOptions>() ?? new();
 var ai = builder.Configuration.GetSection("Ai").Get<AiOptions>() ?? new();
+if (!Enum.IsDefined(ai.Provider)) throw new InvalidOperationException("Ai:Provider is invalid.");
 if (max.Enabled && string.IsNullOrWhiteSpace(max.Token)) throw new InvalidOperationException("Max:Token is required when polling is enabled.");
 if (!Uri.TryCreate(max.BaseUrl, UriKind.Absolute, out var maxUri) || maxUri.Scheme != "https")
     throw new InvalidOperationException("Max:BaseUrl must be HTTPS.");
