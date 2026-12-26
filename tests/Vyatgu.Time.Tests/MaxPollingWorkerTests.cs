@@ -9,8 +9,11 @@ namespace Vyatgu.Time.Tests;
 
 public class MaxPollingWorkerTests
 {
-    private sealed class Handler(bool initialWebhook, Guid? expiredCallbackProposal) : HttpMessageHandler
+    private sealed class Handler(bool initialWebhook, Guid? expiredCallbackProposal, bool voiceFlow = false)
+        : HttpMessageHandler, IHttpClientFactory
     {
+        public HttpClient CreateClient(string name) => new(this, disposeHandler: false);
+        public List<string> Replies { get; } = [];
         public TaskCompletionSource<bool> Acknowledged { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public string? SentText { get; private set; }
         private int polls;
@@ -20,6 +23,8 @@ public class MaxPollingWorkerTests
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             var path = request.RequestUri!.AbsolutePath;
+            if (path == "/clip.ogg") return new(HttpStatusCode.OK) { Content = new ByteArrayContent([1, 2, 3]) };
+            if (path == "/recognize") return Json("""{"text":"Сегодня у меня есть вообще занятия, братан?"}""");
             if (path == "/me") return Json("""{"user_id":900,"username":"test_bot"}""");
             if (path == "/subscriptions")
             {
@@ -39,6 +44,7 @@ public class MaxPollingWorkerTests
                 Assert.Contains("user_id=42", request.RequestUri.Query);
                 using var document = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
                 SentText = document.RootElement.GetProperty("text").GetString();
+                Replies.Add(SentText!);
                 return Json("""{"message":{}}""");
             }
             if (path == "/answers") return new(HttpStatusCode.BadRequest)
@@ -46,6 +52,16 @@ public class MaxPollingWorkerTests
             Assert.False(webhookActive);
             if (Interlocked.Increment(ref polls) == 1)
             {
+                if (voiceFlow) return Json("""
+                    {"updates":[
+                      {"update_type":"message_created","message":{"recipient":{"chat_type":"dialog"},"sender":{"user_id":42},
+                       "body":{"mid":"reset","text":"/reset"}}},
+                      {"update_type":"message_created","message":{"recipient":{"chat_type":"dialog"},"sender":{"user_id":42},
+                       "body":{"mid":"start","text":"/start"}}},
+                      {"update_type":"message_created","message":{"recipient":{"chat_type":"dialog"},"sender":{"user_id":42},
+                       "body":{"mid":"voice","attachments":[{"type":"audio","payload":{"url":"https://media.example.test/clip.ogg"}}]}}}
+                    ],"marker":12345}
+                    """);
                 if (expiredCallbackProposal is { } proposalId) return Json(JsonSerializer.Serialize(new
                 {
                     updates = new[] { new { update_type = "message_callback", callback = new
@@ -65,6 +81,42 @@ public class MaxPollingWorkerTests
         }
 
         private static HttpResponseMessage Json(string text) => new(HttpStatusCode.OK) { Content = new StringContent(text) };
+    }
+
+    [Fact]
+    public async Task ResetThenStartThenVoiceReturnsTheLessonScheduleWithoutProviderCalls()
+    {
+        var database = Path.Combine(Path.GetTempPath(), $"vyatgu-voice-{Guid.NewGuid():N}.db");
+        var clock = TimeProvider.System;
+        var store = new SqliteWorkspaceStore($"Data Source={database};Pooling=False", clock);
+        await store.InitializeAsync();
+        using var handler = new Handler(false, null, voiceFlow: true);
+        using var http = new HttpClient(handler) { BaseAddress = new("https://example.test/") };
+        using var cache = new Microsoft.Extensions.Caching.Memory.MemoryCache(new Microsoft.Extensions.Caching.Memory.MemoryCacheOptions());
+        var max = new MaxOptions { Enabled = true, Token = "test" };
+        var ai = new AiOptions { Endpoint = "https://example.test/ai", Model = "test", Provider = AiProvider.GigaChat };
+        using var gate = new AiRequestGate(store, ai, clock);
+        var assistant = new Assistant(http, ai, new(store, clock), clock, store, gate, new(store, clock));
+        using var worker = new MaxPollingWorker(new(http, max), max, store, assistant,
+            NullLogger<MaxPollingWorker>.Instance, new(cache), new(store, clock),
+            new(handler, "http://voice:8090/recognize", NullLogger<VoiceInput>.Instance));
+        try
+        {
+            await worker.StartAsync(default);
+            await handler.Acknowledged.Task.WaitAsync(TimeSpan.FromSeconds(15));
+            Assert.Equal(3, handler.Replies.Count);
+            Assert.Contains("очищен", handler.Replies[0]);
+            Assert.Contains("ВятГУ Time", handler.Replies[1]);
+            Assert.StartsWith("<b>Пары", handler.Replies[2]);
+            Assert.Contains("занятия, братан?", handler.Replies[2]);
+            Assert.Equal(0, (await store.AiUsageAsync(42, clock.GetUtcNow(), default)).GlobalCalls);
+            Assert.True(await store.WasProcessedAsync("message:voice", default));
+        }
+        finally
+        {
+            await worker.StopAsync(default);
+            foreach (var suffix in new[] { "", "-wal", "-shm" }) File.Delete(database + suffix);
+        }
     }
 
     [Theory]

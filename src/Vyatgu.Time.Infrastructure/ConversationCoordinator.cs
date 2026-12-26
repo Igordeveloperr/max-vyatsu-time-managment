@@ -6,7 +6,8 @@ public sealed record ChatTurn(string Role, string Content);
 public sealed record ConversationState(List<ChatTurn> History, Guid? PendingProposalId = null,
     string? Wizard = null, UserRole[]? DraftRoles = null, DateTimeOffset UpdatedAt = default,
     string? LastInput = null, string? LastReply = null, long LastRevision = -1,
-    ChangeRequest? DraftChange = null);
+    ChangeRequest? DraftChange = null, WeekView? LastWeek = null, AssistantScreen? LastScreen = null,
+    Guid? LastConfirmation = null);
 
 public sealed class ConversationCoordinator(SqliteWorkspaceStore store, TimeProvider clock)
 {

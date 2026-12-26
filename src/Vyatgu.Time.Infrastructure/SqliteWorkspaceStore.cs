@@ -33,6 +33,13 @@ public sealed partial class SqliteWorkspaceStore(string connectionString, TimePr
             CREATE TABLE IF NOT EXISTS inbox(id TEXT PRIMARY KEY);
             CREATE TABLE IF NOT EXISTS notices(id TEXT PRIMARY KEY, user_id INTEGER NOT NULL,
                 text TEXT NOT NULL, delivered INTEGER NOT NULL DEFAULT 0);
+            CREATE TABLE IF NOT EXISTS feed_items(
+                id TEXT PRIMARY KEY, user_id INTEGER NOT NULL, source TEXT NOT NULL,
+                origin TEXT NOT NULL, received INTEGER NOT NULL, content TEXT NOT NULL,
+                status TEXT NOT NULL, due INTEGER, sent INTEGER, attempts INTEGER NOT NULL DEFAULT 0,
+                UNIQUE(user_id,source,origin));
+            CREATE INDEX IF NOT EXISTS feed_due ON feed_items(status,due);
+            CREATE INDEX IF NOT EXISTS feed_owner ON feed_items(user_id,received DESC);
             PRAGMA user_version=1;
             """;
         await command.ExecuteNonQueryAsync(ct);
@@ -131,6 +138,8 @@ public sealed partial class SqliteWorkspaceStore(string connectionString, TimePr
         if (current.Revision != proposal.ExpectedRevision)
             throw new DomainException("stale_proposal", "Данные изменились. Запросите новый предпросмотр.");
         var result = proposal.Result with { Revision = current.Revision + 1 };
+        if (proposal.Request.Action is "feed.set" or "feed.test" or "feed.receive")
+            result = await CommitFeedAsync(db, tx, result, proposal, now, ct);
         var detail = proposal.Request.Event?.Id.ToString() ?? proposal.Request.Task?.Id.ToString() ?? "";
         result.Decisions.Add(new(now, proposal.Request.Action, detail));
         if (result.Decisions.Count > 2000) result.Decisions.RemoveRange(0, result.Decisions.Count - 2000);

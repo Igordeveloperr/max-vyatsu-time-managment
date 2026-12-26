@@ -47,6 +47,32 @@ section{box-shadow:0 2px 12px #10245408}
 .track button{position:absolute;min-width:4px;height:20px;top:3px;padding:0;border:0;border-radius:4px}
 .scale{display:grid;grid-template-columns:repeat(7,1fr);text-align:center}
 summary{cursor:pointer;color:var(--accent)}
+.feed-head{background:linear-gradient(115deg,#132c60,#24518a);color:white}
+.feed-head h2{font-size:24px;margin:0 0 6px}
+.feed-head p{margin:4px 0;color:#dfeafa}
+.feed-head small{color:#c9e0ff}
+.source{display:grid;grid-template-columns:42px minmax(0,1fr);gap:10px;align-items:center}
+.source .row{grid-column:2}
+.source p,.inbox p{margin:6px 0}
+.source button,.inbox button{font-size:14px;padding:6px 11px;border-radius:9px}
+.source-icon{background:#eaf0ff;color:#2148ac;border-radius:12px;text-align:center;font-size:17px;line-height:42px;font-weight:700;align-self:start}
+.source .connected{color:#08775d;font-weight:600}
+.inbox .row{justify-content:space-between;margin-bottom:8px}
+.inbox details{margin:10px 0}
+.badge{background:#edf2fc;color:#33528b;border-radius:7px;padding:3px 8px;font-size:13px}
+.badge.sent{background:#def6ee;color:#05664b}.badge.failed{background:#ffe8e3;color:#aa3616}
+.badge.pending{background:#fff2d4;color:#83500d}
+.source .row button{flex-grow:0}
+.inline-check{display:flex;align-items:center;gap:9px}.inline-check input{width:18px;height:18px}
+.feed-switch{display:none}
+@media(max-width:719px){
+  #prompt{flex:1 1 100%}#ask button{flex:1}
+  .feed-switch{display:flex;gap:6px;margin-top:14px}
+  .feed-switch button{flex:1;padding:7px 0;font-size:14px}
+  .feed-switch .active{background:white;color:#132c60;border-color:white}
+  .feed-switch button:not(.active){background:transparent;color:white;border-color:#7292bd}
+  .feed-hidden{display:none}
+}
 @media(max-width:600px){body{padding:12px}.metrics{grid-template-columns:1fr 1fr}section{padding:14px}.bars{gap:3px}.column{font-size:12px}}
 </style>
 </head>
@@ -55,7 +81,7 @@ summary{cursor:pointer;color:var(--accent)}
 <p id="status" role="alert"></p>
 <section id="access" hidden>
 <h2>Вход через MAX</h2>
-<form id="auth"><label>Нажми «Кабинет» в меню бота и вставь код из личного чата
+<form id="auth"><label>Напиши боту «Открой личный кабинет» и вставь код из личного чата
 <input id="code" type="password" autocomplete="off" required></label>
 <button class="primary">Войти</button></form>
 </section>
@@ -157,6 +183,7 @@ async function preview(path,body,summary){
   }
   submit('Применить',async()=>{
     await api('changes/'+result.proposal.id+'/confirm',{});
+    if(['feed.receive','feed.test'].includes(result.proposal.request.action))feedInbox=true;
     dialog.close();
     await refresh();
   });
@@ -311,6 +338,89 @@ function timetable(){
   box.append(selection,day,results);
   show();
 }
+function configureSource(source,rule){
+  open(source.name+' · демо');
+  form.append(node('small',source.description+'. Пароль и адрес не нужны.'));
+  const label=node('label','Доставка'),mode=node('select');
+  for(const [key,title] of [['Instant','Сразу в MAX'],['Daily','Ежедневная выжимка'],['Silent','Только в ленте'],['Off','Отключить источник']]){
+    const option=node('option',title);
+    option.value=key;
+    mode.append(option);
+  }
+  mode.value=rule?.mode||'Instant';
+  label.append(mode);
+  form.append(label);
+  const time=field('Время · '+data.preferences.timeZoneId,rule?.digestAt?.slice(0,5)||'18:00','time');
+  const filter=node('label',undefined,'inline-check'),check=node('input');
+  check.type='checkbox';
+  check.checked=!!rule?.importantOnly;
+  filter.append(check,node('span','Присылать только важное'));
+  form.append(filter);
+  mode.onchange=()=>{
+    time.disabled=mode.value!=='Daily';
+    time.parentElement.style.display=time.disabled?'none':'grid';
+    filter.style.display=['Off','Silent'].includes(mode.value)?'none':'flex';
+  };
+  mode.onchange();
+  submit('Проверить настройки',()=>preview('changes/preview',{action:'feed.set',
+    feed:{source:source.id,mode:mode.value,importantOnly:check.checked&&['Daily','Instant'].includes(mode.value),
+      digestAt:mode.value==='Daily'?time.value+':00':null}}));
+}
+async function simulateFeed(rule,action){
+  try{await preview('changes/preview',{action,feed:rule})}
+  catch(e){byId('status').textContent=e.message}
+}
+function renderFeed(){
+  const header=panel('Почта и каналы');
+  header.className='full feed-head';
+  const active=data.subscriptions.length,sent=data.inbox.filter(e=>e.status==='sent').length;
+  header.append(node('p','Источники  '+active+' из '+data.sources.length+'    ·    Входящие  '+data.inbox.length+'    ·    В MAX  '+sent),
+    node('small',data.maxDelivery?'Демоисточники публикуют сообщения в 09:00 и 14:00 · '+data.preferences.timeZoneId+'. Тест в MAX отправляется сразу.':'MAX отключён. Сообщения сохраняются в ленте.'));
+  const sources=panel('Источники');
+  for(const source of data.sources){
+    const rule=data.subscriptions.find(s=>s.source===source.id);
+    const row=node('article',undefined,'source'),info=node('div'),controls=node('div',undefined,'row');
+    const desc=!rule?source.description:rule.mode==='Silent'?'Только в ленте':
+      (rule.mode==='Daily'?'Каждый день в '+rule.digestAt.slice(0,5):'Сразу в MAX')+(rule.importantOnly?' · только важное':' · всё');
+    info.append(node('strong',source.name),node('small',desc,rule?'connected':''));
+    controls.append(button(rule?'Настроить':'Подключить',()=>configureSource(source,rule),rule?'':'primary'));
+    if(rule){
+      if(rule.mode!=='Silent'&&data.maxDelivery)
+        controls.append(button('Тест в MAX',()=>simulateFeed(rule,'feed.test'),'primary'));
+      controls.append(button(source.isMail?'+ Письмо':'+ Пост',()=>simulateFeed(rule,'feed.receive')));
+    }
+    row.append(node('div',({outlook:'@',favt:'Ф',vyatsu:'В',career:'ЦК',library:'Б'})[source.id],'source-icon'),info,controls);
+    sources.append(row);
+  }
+  sources.append(node('small','«+ Письмо» и «+ Пост» создают обычное входящее по правилам подписки. Календарные напоминания настраиваются отдельно.'));
+  const inbox=panel('Входящие');
+  inbox.className='inbox';
+  const toggle=node('div',undefined,'feed-switch');
+  const choose=show=>{feedInbox=show;render()};
+  toggle.append(button('Источники',()=>choose(false),feedInbox?'':'active'),
+    button('Входящие · '+data.inbox.length,()=>choose(true),feedInbox?'active':''));
+  header.append(toggle);
+  (feedInbox?sources:inbox).classList.add('feed-hidden');
+  inbox.append(button('Обновить',refresh));
+  if(!data.inbox.length)inbox.append(node('p','Подключи Outlook или канал. Нажми «Тест в MAX», чтобы увидеть выжимку и создать по ней задачу.'));
+  for(const entry of data.inbox){
+    const m=entry.item,source=data.sources.find(s=>s.id===m.source);
+    const status=entry.status==='sent'?'В MAX · '+date(entry.sent):entry.status==='silent'?'Только в ленте':
+      entry.status==='failed'?'Ошибка доставки':!data.maxDelivery?'MAX отключён':
+      new Date(entry.due)>new Date()?'В очереди · '+date(entry.due):'Отправляется';
+    const card=node('article'),top=node('div',undefined,'row'),details=node('details');
+    top.append(node('small',source.name+' · '+date(m.received)+(m.isTest?' · Тест':'')+(m.important?' · Важно':'')),node('span',status,'badge '+entry.status));
+    details.append(node('summary','Оригинал'),node('p',m.body));
+    card.append(top,node('strong',m.title),node('p',m.summary),details,
+      button('В задачу',()=>editTask({title:m.taskTitle,priority:m.important?4:2,deadline:m.deadline,category:'Учёба'})));
+    inbox.append(card);
+  }
+  if(data.maxDelivery&&data.inbox.some(e=>e.status==='pending'&&new Date(e.due)<=new Date())){
+    clearTimeout(feedTimer);
+    feedTimer=setTimeout(()=>{if(data&&page==='Сводка'&&!dialog.open&&!document.hidden)refresh()},5500);
+  }
+}
+let feedTimer,feedInbox=false;
 function render(){
   content.replaceChildren();
   byId('tabs').replaceChildren(...['Обзор','Неделя','Задачи','Расписание','Сводка','Заметки'].map(name=>
@@ -389,8 +499,10 @@ function render(){
       box.append(item);
     }
   }
+  if(page==='Сводка')renderFeed();
   if(page==='Сводка'||page==='Обзор'){
-    const box=panel('ВятГУ · ФАВТ · почта');
+    const box=panel(page==='Сводка'?'Демоархив ВятГУ':'ВятГУ · ФАВТ · почта');
+    if(page==='Сводка')box.className='full';
     for(const post of data.posts.slice(0,page==='Обзор'?3:undefined)){
       const item=node('article');
       item.append(node('small',post.source+' · '+date(post.published)),node('strong',post.title),node('p',post.summary||post.text));
@@ -412,8 +524,14 @@ byId('ask').onsubmit=async event=>{
   try{
     const result=await api('assistant',{message:input.value,requestId:crypto.randomUUID()});
     input.value='';
+    if(result.screen==='Web'){profile();return}
+    if(['Sources','Inbox','Subscribed'].includes(result.screen)){feedInbox=result.screen==='Inbox';page='Сводка';await refresh();return}
     open('Помощник');
     form.append(node('p',result.text));
+    if(result.screen==='CabinetChoice'){
+      form.append(button('Личный кабинет',()=>{dialog.close();profile()}),
+        button('Аудитории',()=>{dialog.close();page='Расписание';render()}));
+    }
     const id=result.preview?.proposal.id||result.confirmationId;
     if(id) submit('Применить',async()=>{
       await api('changes/'+id+'/confirm',{});

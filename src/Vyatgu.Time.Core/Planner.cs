@@ -49,9 +49,14 @@ public static class Planner
                 if (lastBlock > earliest) earliest = lastBlock.Value;
             }
             // Existing blocks, including pinned blocks, are preserved. Only fill the unallocated remainder.
-            var allocated = Calendar.Expand(events.Where(e => e.TaskId == task.Id), from, to,
-                workspace.Preferences.TimeZoneId).Sum(e => (e.End - e.Start).TotalMinutes);
+            var allocated = events.Where(e => e.TaskId == task.Id && e.Kind == EventKind.Work && e.Repeat is null)
+                .Sum(e => (e.End - e.Start).TotalMinutes);
             var remaining = Math.Max(0, task.EstimateMinutes - (int)allocated);
+            if (remaining == 0)
+            {
+                processed.Add(task.Id);
+                continue;
+            }
             if (deadline <= earliest)
             {
                 unscheduled.Add(new(task.Id, remaining, "Нет доступного времени до срока."));

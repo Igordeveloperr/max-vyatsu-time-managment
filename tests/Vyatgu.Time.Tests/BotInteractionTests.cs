@@ -10,14 +10,28 @@ public class BotInteractionTests
     private sealed class Handler : HttpMessageHandler
     {
         public List<string> Calls { get; } = [];
+        public string? Text { get; private set; }
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             Calls.Add(request.Method + " " + request.RequestUri!.AbsolutePath);
             using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
             var content = request.RequestUri.AbsolutePath == "/answers" ? body.RootElement.GetProperty("message") : body.RootElement;
             Assert.Equal("inline_keyboard", content.GetProperty("attachments")[0].GetProperty("type").GetString());
+            Text = content.GetProperty("text").GetString();
             return new(HttpStatusCode.OK) { Content = new StringContent("""{"message":{"body":{"mid":"sample"}}}""") };
         }
+    }
+
+    [Fact]
+    public async Task MenuIsCompactAndEscapesUserContent()
+    {
+        Assert.Equal(4, BotMenu.MainRows.Sum(row => row.Length));
+        var handler = new Handler();
+        using var http = new HttpClient(handler) { BaseAddress = new("https://example.test") };
+        var max = new MaxClient(http, new() { Token = "test" });
+        await max.ShowAsync(42, new("План <b>А</b>\n■▣··", BotMenu.MainRows), null, default);
+        Assert.Contains("&lt;b&gt;", handler.Text);
+        Assert.Contains("<code>■▣··</code>", handler.Text);
     }
 
     [Fact]

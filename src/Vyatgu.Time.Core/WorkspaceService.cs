@@ -20,17 +20,43 @@ public sealed class WorkspaceService(IWorkspaceStore store, TimeProvider clock)
         {
             if (prepared.From is not { } start || prepared.To is not { } end)
                 throw new DomainException("validation", "Нужен период планирования.");
-            plan = Planner.Build(original, start, end, prepared.TaskIds);
-            result = original with { Events = [.. original.Events, .. plan.Blocks] };
+            var candidate = original;
+            if (prepared.InitialHours is { } hours)
+            {
+                if (original.Preferences.Availability.Length != 0)
+                    throw new DomainException("availability", "Рабочие часы уже заданы.");
+                var preferences = original.Preferences with { Availability = hours };
+                WorkspaceEditor.ValidatePreferences(preferences);
+                candidate = original with { Preferences = preferences };
+            }
+            if (prepared.NewTasks is { } newTasks)
+            {
+                if (newTasks.Length is < 1 or > 10 || newTasks.Any(t => t.Id != Guid.Empty))
+                    throw new DomainException("tasks", "Можно добавить до десяти новых задач за раз.");
+                var created = new List<StudyTask>();
+                foreach (var task in newTasks)
+                {
+                    var change = WorkspaceEditor.Prepare(new("task.upsert", Task: task));
+                    candidate = WorkspaceEditor.Apply(candidate, change);
+                    created.Add(change.Task!);
+                }
+                prepared = prepared with { NewTasks = created.ToArray() };
+            }
+            plan = Planner.Build(candidate, start, end, prepared.TaskIds);
+            result = candidate with { Events = [.. candidate.Events, .. plan.Blocks] };
+            if (result.Events.Count > 10000)
+                throw new DomainException("workspace_limit", "Достигнут лимит событий.");
         }
         else result = WorkspaceEditor.Apply(original, prepared);
         var now = clock.GetUtcNow();
+        var isFeed = prepared.Action is "feed.set" or "feed.test" or "feed.receive";
+        var summary = isFeed ? Subscriptions.Preview(prepared, original.Preferences.TimeZoneId) : Describe(prepared);
         var proposal = new Proposal(Guid.NewGuid(), userId, original.Revision, prepared,
-            Describe(prepared), now.AddMinutes(30), result);
+            summary, now.AddMinutes(30), result);
         await store.SaveProposalAsync(proposal, ct);
         var from = prepared.From ?? prepared.Event?.Start ?? now;
         var to = prepared.To ?? from.AddDays(7);
-        return new(proposal, result, Calendar.Conflicts(result, from, to), plan);
+        return new(proposal, result, isFeed ? [] : Calendar.Conflicts(result, from, to), plan);
     }
 
     public Task<Workspace> ConfirmAsync(long userId, Guid id, CancellationToken ct) =>

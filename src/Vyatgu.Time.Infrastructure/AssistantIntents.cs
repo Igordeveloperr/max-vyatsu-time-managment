@@ -17,18 +17,66 @@ public sealed partial class Assistant
         @"\b(?:(?:до|к|на)\s+)?(?<day>сегодня|завтра|послезавтра|понедельник[ау]?|вторник[ау]?|сред[ыеу]|четверг[ау]?|пятниц[ыеу]|суббот[ыеу]|воскресень[яею]|\d{1,2}\.\d{1,2}(?:\.\d{4})?)(?:\s+(?:в|до|к)\s*(?<time>\d{1,2}(?::\d{2})?))?\b",
         RegexOptions.IgnoreCase | RegexOptions.NonBacktracking);
 
+    // Speech recognition supplies punctuation and filler words. Restrict this shortcut to
+    // questions about a single day so commands and questions about specific groups pass through.
+    private static readonly HashSet<string> LessonWords = ["пара", "пары", "пар", "занятие", "занятия", "занятий"];
+    private static readonly HashSet<string> QuestionWords =
+    [
+        "я", "у", "меня", "мне", "мы", "нас", "мои", "там", "а", "и", "ну", "на", "ли", "вообще", "хоть",
+        "какие", "какая", "какое", "каких", "нибудь", "есть", "нет", "будет", "будут", "были", "бывают",
+        "что", "с", "по", "когда", "сколько", "во", "пожалуйста", "подскажи", "братан", "бро", "друг"
+    ];
+
+    private static string? LessonRoute(string value)
+    {
+        var words = value.Split([' ', '-'], StringSplitOptions.RemoveEmptyEntries);
+        if (!words.Any(LessonWords.Contains)) return null;
+        string? day = null;
+        foreach (var word in words)
+        {
+            if (LessonWords.Contains(word) || QuestionWords.Contains(word)) continue;
+            if (day is not null || word is not ("сегодня" or "завтра" or "послезавтра")) return null;
+            day = word;
+        }
+        return day switch { "завтра" => "/lessons 1", "послезавтра" => "/lessons 2", _ => "/lessons 0" };
+    }
+
+    private static string? CabinetRoute(string value)
+    {
+        // Route only requests for access. A task can mention either kind of cabinet.
+        if (Regex.IsMatch(value, @"\b(?:задач\w*|заметк\w*|напомни|встреч\w*|запиши|добавь|создай|событи\w*|занят\w*|свобод\w*|аудитор\w*|забронируй|\d{3})\b"))
+            return null;
+        if (Regex.IsMatch(value, @"\b(?:лк|эл ка|личн\w* кабинет\w*|мой кабинет|веб[- ]?(?:морд\w*|верси\w*|интерфейс\w*)|мини[- ]?(?:апп?\w*|приложени\w*))\b"))
+            return "/web";
+        if (Regex.IsMatch(value, @"\bкабинет\w*\b") &&
+            Regex.IsMatch(value, @"\b(?:зайти|войти|вход\w*|откро\w*|открыть|перейти|попасть|авториз\w*|ссылк\w*|код|покажи|пусти|переведи|хочу в)\b"))
+            return "/web";
+        return value is "кабинет" or "где кабинет" ? "/cabinet" : null;
+    }
+
     private static string Route(string message)
     {
-        var value = message.Trim().TrimEnd('!', '?', '.').ToLowerInvariant();
+        var spoken = message.Trim().TrimEnd('.', '!').ToLowerInvariant();
+        if (spoken is "да" or "нет" or "подтверждаю" or "да, подтверждаю" or "да примени" or "применить" or
+            "отмена" or "подтвердить" or "привет" or "студент" or "преподаватель" or "оба")
+            return spoken is "подтверждаю" or "да, подтверждаю" or "да примени" ? "подтвердить" : spoken;
+        var value = Regex.Replace(message.Trim().TrimEnd('!', '?', '.').ToLowerInvariant(), @"[,\s]+", " ");
+        value = Regex.Replace(value, @"^(?:(?:пожалуйста|слушай|бот|давай|можешь|плиз) )+| пожалуйста$", "");
+        if (CabinetRoute(value) is { } cabinet) return cabinet;
         if (Regex.IsMatch(value, @"^(?:ал[её]+|ау+|эй+|ты (?:тут|здесь|на связи|жив)|слышишь меня)$"))
             return "/ping";
         value = Regex.Replace(value, @"^(?:покажи|скажи|выведи|дай|открой)\s+(?:мне\s+)?", "");
+        if (LessonRoute(value) is { } lessons) return lessons;
+        if (Regex.IsMatch(value, @"^(?:(?:что|какие|какое|как выглядит|хочу (?:узнать|посмотреть)|показать|посмотреть|мне|у меня|мо[иеё]) )*(?:расписание|пар[ыа]?|занятия)\b(?: (?:у меня|будут|будет|на|за|ближайш\w*|следующ\w*|всю|эту|в течение|7|семь|дней|недел\w*))*$") &&
+            Regex.IsMatch(value, @"недел|дней"))
+            return "/week" + (value.Contains("следующ") && value.Contains("недел") ? " next" : "") +
+                (value.Contains("расписание") ? "" : " lessons");
         return value switch
         {
             "мои задачи" or "задачи" or "список задач" or "что у меня по задачам" => "/tasks",
             "пары" or "расписание" or "расписание на сегодня" or "что сегодня" or "что у меня сегодня" or "какие сегодня пары" or "пары сегодня" => "/today",
             "расписание на завтра" or "пары завтра" or "что завтра" or "что у меня завтра" => "/tomorrow",
-            "расписание на неделю" or "что на неделе" or "пары на неделю" => "/week",
+            "что на неделе" or "что у меня на неделе" or "неделя" => "/week",
             "свободное время" or "когда я свободен" or "окна" or "окна сегодня" => "/free",
             "статистика" or "нагрузка" or "моя нагрузка" => "/statistics",
             "заметки" or "мои заметки" => "/notes",
@@ -47,7 +95,8 @@ public sealed partial class Assistant
         ConversationState conversation, CancellationToken ct)
     {
         var text = Regex.Replace(message, @"^(?:(?:пожалуйста|слушай|бот|давай|можешь|плиз)[,\s]+)+", "", RegexOptions.IgnoreCase);
-        if (CampusQuery(text, state) is { } campus) return campus;
+        if (await TryFeedAsync(state, text, conversation, ct) is { } feed) return feed;
+        if (CampusQuery(text, state, conversation) is { } campus) return campus;
         if (Regex.IsMatch(text, @"^(?:что (?:нового |важного )?в почте|почта|письма|мои письма|покажи (?:мою )?почту)[?!]*$", RegexOptions.IgnoreCase))
             return new(string.Join('\n', DemoCampus.Feed(clock.GetUtcNow()).Where(p => p.Source == "Почта ВятГУ")
                 .Select(p => $"{p.Title} · {p.Summary}")) + "\nДемо");
@@ -69,14 +118,13 @@ public sealed partial class Assistant
                 return new(windows.Length == 0 ? "Свободных рабочих окон нет." :
                     string.Join('\n', windows.Select(w => $"{TimeZoneInfo.ConvertTime(w.Start, zone):dd.MM HH:mm}–{TimeZoneInfo.ConvertTime(w.End, zone):HH:mm}")));
             }
-            var events = Calendar.Expand(state.Events, start, end, state.Preferences.TimeZoneId);
-            if (text.Contains("пар", StringComparison.OrdinalIgnoreCase)) events = events.Where(e => e.Kind == EventKind.Lesson).ToArray();
-            return new(events.Length == 0 ? "На этот день занятий нет." :
-                string.Join('\n', events.Select(e => $"{TimeZoneInfo.ConvertTime(e.Start, zone):dd.MM HH:mm}–{TimeZoneInfo.ConvertTime(e.End, zone):HH:mm} {e.Title} {e.Location}")));
+            if (!text.Contains("пар", StringComparison.OrdinalIgnoreCase)) return new(AgendaText.Render(state, start, end));
+            return new(AgendaText.Render(state, start, end, lessonsOnly: true));
         }
         text = Regex.Replace(text, @"\b(?:на|за)\s+полчаса\b", "30 минут", RegexOptions.IgnoreCase);
         text = Regex.Replace(text, @"\b(?:на|за)\s+час\b", "60 минут", RegexOptions.IgnoreCase);
         text = Regex.Replace(text, @"\b(?:на|за)\s+полтора часа\b", "90 минут", RegexOptions.IgnoreCase);
+        if (await PlanRequestAsync(userId, state, text, ct) is { } plan) return plan;
         var availability = Regex.Match(text, @"^(?:добавь|разреши|планируй|работаю)\s+(?:по\s+)?выходн(?:ые|ым)\s+(\d{1,2}:\d{2})\s*[-–]\s*(\d{1,2}:\d{2})$", RegexOptions.IgnoreCase);
         if (availability.Success)
         {
@@ -157,7 +205,7 @@ public sealed partial class Assistant
         }
         if (draft is not null && Regex.IsMatch(text, @"^(?:сделай\s+)?(?:её|ее|задачу)?\s*(?:срочной|приоритетной|важной)$", RegexOptions.IgnoreCase))
             return await ProposeAsync(userId, new("task.upsert", Task: draft with { Priority = 5 }), ct);
-        if (conversation.PendingProposalId is { } pending && !add.Success && (Duration.IsMatch(text) || Due.IsMatch(text)))
+        if (!move.Success && conversation.PendingProposalId is { } pending && !add.Success && (Duration.IsMatch(text) || Due.IsMatch(text)))
         {
             var proposal = await store.GetProposalAsync(userId, pending, ct);
             if (proposal?.Status == "pending" && proposal.ExpectedRevision == state.Revision &&
@@ -166,6 +214,7 @@ public sealed partial class Assistant
         var creating = add.Success || conversation.Wizard == "task";
         if (!creating && draft is null) return null;
         if (!add.Success) title = text;
+        if (creating && await RepeatAsync(userId, state, title, ct) is { } recurring) return recurring;
         if (Regex.IsMatch(title, @"\b(?:кажд\w+|ежедневно|еженедельно|повтор\w+|зависит|после задачи)\b", RegexOptions.IgnoreCase))
             return null;
         if (creating && Regex.IsMatch(title, @"\b(?:высокий приоритет|срочно|срочная|очень важно)\b", RegexOptions.IgnoreCase))
@@ -201,8 +250,7 @@ public sealed partial class Assistant
         }
         if (title.Length == 0) return new("Как назвать задачу? Напиши название вместе со сроком и длительностью.");
         if (title.Length > 300) return new("Сократи название задачи до 300 символов.");
-        var category = Regex.IsMatch(title, @"лаб[ауые]|лаборатор", RegexOptions.IgnoreCase) ? "лабораторная" :
-            Regex.IsMatch(title, @"экзамен|зач[её]т|курсов|семинар|реферат|дз|домаш", RegexOptions.IgnoreCase) ? "учёба" : "личное";
+        var category = TaskCategory(title);
         var taskRequest = creating || draft is null
             ? new StudyTask(Guid.Empty, title, category, null, minutes, Regex.IsMatch(text, @"срочн|высокий приоритет|очень важно", RegexOptions.IgnoreCase) ? 5 : 2, deadline, true, Math.Min(30, Math.Max(1, minutes)), [])
             : draft with { Title = title, Deadline = deadline, EstimateMinutes = minutes, MinimumBlockMinutes = Math.Min(draft.MinimumBlockMinutes, minutes) };

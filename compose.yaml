@@ -6,7 +6,7 @@ services:
     build: ./voice
     restart: unless-stopped
     read_only: true
-    mem_limit: 768m
+    mem_limit: 1536m
     networks:
       backend:
         ipv4_address: 172.30.50.11

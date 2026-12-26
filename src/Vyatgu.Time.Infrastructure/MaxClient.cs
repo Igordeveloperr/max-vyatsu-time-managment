@@ -39,6 +39,17 @@ public sealed class MaxClient(HttpClient http, MaxOptions options)
             "subscriptions?url=" + Uri.EscapeDataString(url), null, "delete_subscription", ct);
     }
 
+    public async Task<string?> RefreshAudioAsync(string messageId, long owner, CancellationToken ct)
+    {
+        using var response = await RequestAsync(HttpMethod.Get, "messages/" + Uri.EscapeDataString(messageId), null, "get_audio_message", ct);
+        var message = response.RootElement;
+        if (!message.TryGetProperty("sender", out var sender) || sender.GetProperty("user_id").GetInt64() != owner ||
+            !message.GetProperty("body").TryGetProperty("attachments", out var attachments)) return null;
+        foreach (var attachment in attachments.EnumerateArray())
+            if (attachment.GetProperty("type").GetString() == "audio") return MaxUpdateParser.AudioUrl(attachment);
+        return null;
+    }
+
     public async Task AnswerCallbackAsync(string callbackId, CancellationToken ct)
     {
         using var response = await RequestAsync(HttpMethod.Post, "answers?callback_id=" + Uri.EscapeDataString(callbackId),
@@ -49,7 +60,8 @@ public sealed class MaxClient(HttpClient http, MaxOptions options)
     {
         var body = new
         {
-            text = page.Text.Length > 3900 ? page.Text[..3899] + "…" : page.Text,
+            text = FormatPage(page.Text),
+            format = "html",
             attachments = new[]
             {
                 new { type = "inline_keyboard", payload = new
@@ -73,6 +85,29 @@ public sealed class MaxClient(HttpClient http, MaxOptions options)
             }
         }
         using var response = await RequestAsync(HttpMethod.Post, $"messages?user_id={userId}", body, "send_message", ct);
+    }
+
+    private static string FormatPage(string text)
+    {
+        var lines = text.Split('\n');
+        var body = new System.Text.StringBuilder();
+        foreach (var line in lines)
+        {
+            var safe = System.Net.WebUtility.HtmlEncode(line);
+            if (body.Length == 0 || System.Text.RegularExpressions.Regex.IsMatch(line, @"^(?:Пн|Вт|Ср|Чт|Пт|Сб|Вс) · "))
+                safe = $"<b>{safe}</b>";
+            else if (System.Text.RegularExpressions.Regex.IsMatch(line, @"^(?:[A-F0-9]{32}|(?:(?:Пн|Вт|Ср|Чт|Пт|Сб|Вс) )?[·■▣●◩]+|   \d\d(?:    \d\d)+)$"))
+                safe = $"<code>{line}</code>";
+            else if (System.Text.RegularExpressions.Regex.IsMatch(line, @"^\d{2}:\d{2}–\d{2}:\d{2}"))
+                safe = $"<b>{safe[..11]}</b>{safe[11..]}";
+            if (body.Length + safe.Length + 2 > 3990)
+            {
+                body.Append("…");
+                break;
+            }
+            body.Append(safe).Append('\n');
+        }
+        return body.ToString().TrimEnd();
     }
 
     public async Task SendAsync(long userId, string text, CancellationToken ct, Guid? proposalId = null)

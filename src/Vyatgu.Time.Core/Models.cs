@@ -37,6 +37,8 @@ public sealed record Workspace(long UserId, long Revision, Preferences Preferenc
     List<StudyTask> Tasks, List<CalendarEvent> Events, List<Note> Notes,
     List<Decision> Decisions, ScheduleStatus Schedule)
 {
+    public FeedRule[] Subscriptions { get; init; } = [];
+
     public static Workspace Empty(long userId) => new(userId, 0,
         new Preferences("Europe/Moscow", [], []), [], [], [], [], new("manual-import", null, null));
 }
@@ -55,7 +57,8 @@ public sealed record DurationEstimate(int Minutes, int SampleCount, string Basis
 public sealed record ChangeRequest(string Action, StudyTask? Task = null, CalendarEvent? Event = null,
     Note? Note = null, Preferences? Preferences = null, Guid? TargetId = null,
     DateTimeOffset? From = null, DateTimeOffset? To = null, Guid[]? TaskIds = null,
-    DateOnly? OccurrenceDate = null, bool WholeSeries = false);
+    DateOnly? OccurrenceDate = null, bool WholeSeries = false, StudyTask[]? NewTasks = null,
+    WorkWindow[]? InitialHours = null, FeedRule? Feed = null);
 public sealed record Proposal(Guid Id, long UserId, long ExpectedRevision, ChangeRequest Request,
     string Summary, DateTimeOffset ExpiresAt, Workspace Result, string Status = "pending");
 public sealed record Preview(Proposal Proposal, Workspace Result, Conflict[] Conflicts, PlanResult? Plan = null);

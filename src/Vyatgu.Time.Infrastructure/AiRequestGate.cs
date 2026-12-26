@@ -20,7 +20,7 @@ public sealed class AiRequestGate(SqliteWorkspaceStore store, AiOptions options,
     {
         var body = JsonDefaults.Serialize(payload);
         if (body.Length > options.MaxInputCharacters)
-            return new(null, "Контекст слишком большой. Сократите запрос или начните новый диалог командой /reset.");
+            return new(null, "Контекст запроса превышает допустимый размер. Раздели запрос на части. Историю очищать не нужно.");
         if (!await queue.WaitAsync(TimeSpan.FromSeconds(options.QueueTimeoutSeconds), ct))
             return new(null, "ИИ занят другим запросом. Повторите немного позже; новый запрос провайдеру не отправлен.");
         try

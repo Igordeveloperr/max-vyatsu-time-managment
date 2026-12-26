@@ -52,15 +52,18 @@ public static class MaxUpdateParser
         {
             foreach (var attachment in attachments.EnumerateArray())
             {
-                if (!attachment.TryGetProperty("type", out var kind) || kind.GetString() != "audio" ||
-                    !attachment.TryGetProperty("payload", out var media) || !media.TryGetProperty("url", out var url)) continue;
+                if (!attachment.TryGetProperty("type", out var kind) || kind.GetString() != "audio") continue;
                 reason = "voice";
                 return new(sender.GetProperty("user_id").GetInt64(), "", "message:" + body.GetProperty("mid").GetString(),
-                    AudioUrl: url.GetString());
+                    AudioUrl: AudioUrl(attachment) ?? "");
             }
         }
         if (string.IsNullOrWhiteSpace(text)) { reason = "no_text"; return null; }
         reason = "accepted_message";
         return new(sender.GetProperty("user_id").GetInt64(), text, "message:" + body.GetProperty("mid").GetString());
     }
+
+    internal static string? AudioUrl(JsonElement attachment) =>
+        attachment.TryGetProperty("payload", out var media) && media.ValueKind == JsonValueKind.Object &&
+        media.TryGetProperty("url", out var url) && url.ValueKind == JsonValueKind.String ? url.GetString() : null;
 }

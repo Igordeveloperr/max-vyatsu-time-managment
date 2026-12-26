@@ -38,16 +38,18 @@ public static class CampusTimetable
         var summary = $"{filter} · {date:dd.MM.yyyy} · демо";
         if (matches.Length == 0) return summary + "\nЗанятий нет. Свободно с 08:00 до 18:00.";
         var lines = new List<string> { summary };
+        var free = new List<string>();
         var cursor = new TimeOnly(8, 0);
         foreach (var lesson in matches)
         {
             var start = TimeOnly.FromDateTime(lesson.Start.DateTime);
             var end = TimeOnly.FromDateTime(lesson.End.DateTime);
-            if (cursor < start) lines.Add($"{cursor:HH:mm}–{start:HH:mm} · свободно");
-            lines.Add($"{start:HH:mm}–{end:HH:mm} · {lesson.Subject}, {lesson.Group}, {lesson.Teacher}, ауд. {lesson.Room}");
+            if (cursor < start) free.Add($"{cursor:HH:mm}–{start:HH:mm}");
+            lines.Add($"{start:HH:mm}–{end:HH:mm}  ауд. {lesson.Room}\n{lesson.Subject}\n{lesson.Group} · {lesson.Teacher}");
             cursor = end;
         }
-        if (cursor < new TimeOnly(18, 0)) lines.Add($"{cursor:HH:mm}–18:00 · свободно");
-        return string.Join('\n', lines);
+        if (cursor < new TimeOnly(18, 0)) free.Add($"{cursor:HH:mm}–18:00");
+        if (free.Count > 0) lines.Add("Свободно\n" + string.Join('\n', free));
+        return string.Join("\n\n", lines);
     }
 }

@@ -35,16 +35,19 @@ builder.Services.AddHttpClient("voice-media", c =>
 {
     c.MaxResponseContentBufferSize = 8 * 1024 * 1024;
     c.Timeout = TimeSpan.FromSeconds(15);
-}).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
-builder.Services.AddHttpClient("voice-local", c => c.Timeout = TimeSpan.FromSeconds(30));
+}).ConfigurePrimaryHttpMessageHandler(VoiceInput.MediaHandler);
+builder.Services.AddHttpClient("voice-local", c => c.Timeout = TimeSpan.FromSeconds(65));
 builder.Services.AddSingleton(sp => new VoiceInput(sp.GetRequiredService<IHttpClientFactory>(),
-    builder.Configuration["Voice:Endpoint"] ?? "http://voice:8090/recognize"));
+    builder.Configuration["Voice:Endpoint"] ?? "http://voice:8090/recognize",
+    sp.GetRequiredService<ILogger<VoiceInput>>()));
+builder.Logging.AddFilter("System.Net.Http.HttpClient.voice-media", LogLevel.None);
 builder.Services.AddSingleton<BotMenu>();
 builder.Services.AddSingleton<IScheduleSource, DemoScheduleSource>();
 builder.Services.AddHttpClient<MaxClient>(client => { client.BaseAddress = maxUri; client.Timeout = TimeSpan.FromSeconds(45); });
 builder.Services.AddHttpClient<Assistant>(client => client.Timeout = TimeSpan.FromSeconds(60));
 builder.Services.AddHostedService<MaxPollingWorker>();
 builder.Services.AddHostedService<NotificationWorker>();
+builder.Services.AddHostedService<FeedWorker>();
 builder.Services.AddHostedService<ScheduleSyncWorker>();
 builder.Services.AddProblemDetails();
 builder.Services.AddRateLimiter(options =>
@@ -115,7 +118,7 @@ api.MapPost("/voice", async (HttpContext context, VoiceInput voice, Cancellation
         Results.Ok(new { text });
 });
 api.MapGet("/news", (TimeProvider clock) => Results.Ok(DemoCampus.Feed(clock.GetUtcNow())));
-api.MapGet("/dashboard", async (HttpContext context, WorkspaceService service, TimeProvider clock, CancellationToken ct) =>
+api.MapGet("/dashboard", async (HttpContext context, WorkspaceService service, SqliteWorkspaceStore store, TimeProvider clock, CancellationToken ct) =>
 {
     var state = await service.GetAsync(User(context), ct);
     var zone = Calendar.Zone(state.Preferences.TimeZoneId);
@@ -137,7 +140,9 @@ api.MapGet("/dashboard", async (HttpContext context, WorkspaceService service, T
         Events = Calendar.Expand(state.Events, start, end, state.Preferences.TimeZoneId),
         Statistics = Analytics.Calculate(state, start, end, now),
         Conflicts = Calendar.Conflicts(state, start, end),
-        Posts = DemoCampus.Feed(now)
+        Posts = DemoCampus.Feed(now),
+        Sources = Subscriptions.Catalog, state.Subscriptions, Inbox = await store.InboxAsync(state.UserId, ct),
+        MaxDelivery = max.Enabled
     });
 });
 api.MapPost("/login", async (DemoLogin request, HttpContext context, DemoCampus campus, CancellationToken ct) =>

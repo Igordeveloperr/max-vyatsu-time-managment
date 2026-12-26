@@ -22,6 +22,11 @@ public static class WorkspaceEditor
         };
         switch (request.Action)
         {
+            case "feed.set":
+            case "feed.test":
+            case "feed.receive":
+                state = Subscriptions.Apply(state, request);
+                break;
             case "task.upsert":
                 var task = request.Task ?? throw Invalid();
                 ValidateTask(state, task);

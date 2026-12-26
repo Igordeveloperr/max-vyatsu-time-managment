@@ -5,7 +5,7 @@ using Vyatgu.Time.Core;
 
 namespace Vyatgu.Time.Infrastructure;
 
-public sealed record MaxReplyEnvelope(string Text, Guid? ProposalId = null);
+public sealed record MaxReplyEnvelope(string Text, Guid? ProposalId = null, AssistantScreen? Screen = null, WeekView? Week = null);
 
 public sealed class MaxPollingWorker(MaxClient max, MaxOptions options, SqliteWorkspaceStore store,
     Assistant assistant, ILogger<MaxPollingWorker> logger, BrowserAccess? browser = null,
@@ -100,14 +100,19 @@ public sealed class MaxPollingWorker(MaxClient max, MaxOptions options, SqliteWo
                     {
                         try
                         {
-                            if (incoming.AudioUrl is { } url)
-                                text = voice is null ? "" : await voice.RecognizeAsync(url, stoppingToken) ?? "";
-                            if (string.IsNullOrWhiteSpace(text)) answer = new("Не удалось разобрать голосовое. Отправь короткую запись до минуты.");
+                            VoiceResult? recognition = null;
+                            if (incoming.AudioUrl is { } url && voice is not null)
+                            {
+                                recognition = await RecognizeVoiceAsync(incoming, url, stoppingToken);
+                                text = recognition.Text ?? "";
+                            }
+                            if (string.IsNullOrWhiteSpace(text)) answer = new(recognition?.Error ?? "Не удалось получить голосовое.");
                             else
                             {
                                 var reply = await assistant.ReplyAsync(userId, text, stoppingToken, eventId);
-                                answer = new((incoming.AudioUrl is null ? "" : $"Распознано: {text}\n\n") + reply.Text,
-                                    reply.Preview?.Proposal.Id ?? reply.ConfirmationId);
+                                var transcript = incoming.AudioUrl is not null && text.Length <= 180 ? $"\n\n🎙 {text}" : "";
+                                answer = new(reply.Text + transcript, reply.Preview?.Proposal.Id ?? reply.ConfirmationId,
+                                    reply.Screen, reply.Week);
                             }
                         }
                         catch (DomainException ex) { answer = new(ex.Message); }
@@ -120,7 +125,9 @@ public sealed class MaxPollingWorker(MaxClient max, MaxOptions options, SqliteWo
                     stage = "send_message";
                     if (menu is not null)
                     {
-                        await max.ShowAsync(userId, new(answer.Text, BotMenu.ReplyRows(answer.ProposalId)), incoming.CallbackId, stoppingToken);
+                        var page = browser is null ? new MenuPage(answer.Text, BotMenu.ReplyRows(answer.ProposalId))
+                            : await menu.ReplyPageAsync(userId, answer, browser, stoppingToken);
+                        await max.ShowAsync(userId, page, incoming.CallbackId, stoppingToken);
                         await store.MarkProcessedAsync(eventId, stoppingToken);
                         logger.LogInformation("MAX reply sent: kind={Kind}; callback={Callback}.", reason, incoming.CallbackId is not null);
                         continue;
@@ -154,6 +161,21 @@ public sealed class MaxPollingWorker(MaxClient max, MaxOptions options, SqliteWo
                 await Task.Delay(TimeSpan.FromSeconds(seconds), stoppingToken);
             }
         }
+    }
+    private async Task<VoiceResult> RecognizeVoiceAsync(IncomingMaxMessage incoming, string url, CancellationToken ct)
+    {
+        var result = await voice!.RecognizeAsync(url, ct);
+        if (!result.RefreshUrl && url.Length != 0) return result;
+        try
+        {
+            var fresh = await max.RefreshAudioAsync(incoming.EventId["message:".Length..], incoming.UserId, ct);
+            if (!string.IsNullOrEmpty(fresh) && fresh != url) return await voice.RecognizeAsync(fresh, ct);
+        }
+        catch (MaxRequestException ex)
+        {
+            logger.LogWarning("MAX voice refresh failed: http_status={Status}.", (int?)ex.StatusCode);
+        }
+        return result;
     }
 }
 
