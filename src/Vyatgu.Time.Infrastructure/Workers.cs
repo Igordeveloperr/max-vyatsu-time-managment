@@ -8,7 +8,8 @@ namespace Vyatgu.Time.Infrastructure;
 public sealed record MaxReplyEnvelope(string Text, Guid? ProposalId = null);
 
 public sealed class MaxPollingWorker(MaxClient max, MaxOptions options, SqliteWorkspaceStore store,
-    Assistant assistant, ILogger<MaxPollingWorker> logger) : BackgroundService
+    Assistant assistant, ILogger<MaxPollingWorker> logger, BrowserAccess? browser = null,
+    BotMenu? menu = null, VoiceInput? voice = null) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -80,6 +81,18 @@ public sealed class MaxPollingWorker(MaxClient max, MaxOptions options, SqliteWo
                     if (await store.WasProcessedAsync(eventId, stoppingToken))
                     { logger.LogInformation("MAX skipped event: reason=already_processed."); continue; }
                     logger.LogInformation("MAX handling event: kind={Kind}.", reason);
+                    if (menu is not null && browser is not null && (incoming.Navigation is not null ||
+                        text.Trim().ToLowerInvariant() is "/web" or "/start" or "/menu" or "/help"))
+                    {
+                        var action = incoming.Navigation ?? (text.Trim().ToLowerInvariant() == "/web" ? "web" : "home");
+                        MenuPage page;
+                        try { page = await menu.OpenAsync(userId, action, assistant, browser, stoppingToken); }
+                        catch (DomainException ex) { page = new(ex.Message, BotMenu.ReplyRows(null)); }
+                        await max.ShowAsync(userId, page, incoming.CallbackId, stoppingToken);
+                        await store.MarkProcessedAsync(eventId, stoppingToken);
+                        logger.LogInformation("MAX reply sent: kind={Kind}; callback={Callback}.", reason, incoming.CallbackId is not null);
+                        continue;
+                    }
                     var replyKey = "max.reply.v3:" + eventId;
                     var cached = await store.GetRuntimeAsync(replyKey, stoppingToken);
                     MaxReplyEnvelope answer;
@@ -87,8 +100,15 @@ public sealed class MaxPollingWorker(MaxClient max, MaxOptions options, SqliteWo
                     {
                         try
                         {
-                            var reply = await assistant.ReplyAsync(userId, text, stoppingToken, eventId);
-                            answer = new(reply.Text, reply.Preview?.Proposal.Id ?? reply.ConfirmationId);
+                            if (incoming.AudioUrl is { } url)
+                                text = voice is null ? "" : await voice.RecognizeAsync(url, stoppingToken) ?? "";
+                            if (string.IsNullOrWhiteSpace(text)) answer = new("Не удалось разобрать голосовое. Отправь короткую запись до минуты.");
+                            else
+                            {
+                                var reply = await assistant.ReplyAsync(userId, text, stoppingToken, eventId);
+                                answer = new((incoming.AudioUrl is null ? "" : $"Распознано: {text}\n\n") + reply.Text,
+                                    reply.Preview?.Proposal.Id ?? reply.ConfirmationId);
+                            }
                         }
                         catch (DomainException ex) { answer = new(ex.Message); }
                         catch (JsonException) { answer = new("Не удалось разобрать ответ ИИ. Уточни запрос."); }
@@ -98,6 +118,13 @@ public sealed class MaxPollingWorker(MaxClient max, MaxOptions options, SqliteWo
                     }
                     else answer = JsonDefaults.Deserialize<MaxReplyEnvelope>(cached);
                     stage = "send_message";
+                    if (menu is not null)
+                    {
+                        await max.ShowAsync(userId, new(answer.Text, BotMenu.ReplyRows(answer.ProposalId)), incoming.CallbackId, stoppingToken);
+                        await store.MarkProcessedAsync(eventId, stoppingToken);
+                        logger.LogInformation("MAX reply sent: kind={Kind}; callback={Callback}.", reason, incoming.CallbackId is not null);
+                        continue;
+                    }
                     if (incoming.CallbackId is { } callbackId)
                     {
                         try { await max.AnswerCallbackAsync(callbackId, stoppingToken); }
@@ -192,28 +219,18 @@ public sealed class NotificationWorker(SqliteWorkspaceStore store, MaxClient max
     }
 }
 
-public sealed class ScheduleSyncWorker(SqliteWorkspaceStore store, IScheduleSource source,
-    TimeProvider clock, ILogger<ScheduleSyncWorker> logger) : BackgroundService
+public sealed class ScheduleSyncWorker(SqliteWorkspaceStore store, ILogger<ScheduleSyncWorker> logger) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        using var timer = new PeriodicTimer(TimeSpan.FromHours(6));
-        while (await timer.WaitForNextTickAsync(stoppingToken))
-        foreach (var state in await store.AllAsync(stoppingToken))
+        using var timer = new PeriodicTimer(TimeSpan.FromHours(1));
+        do
         {
-            try
+            foreach (var state in await store.AllAsync(stoppingToken))
             {
-                var now = clock.GetUtcNow();
-                var zone = Calendar.Zone(state.Preferences.TimeZoneId);
-                var day = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(now, zone).DateTime);
-                var from = Calendar.At(day, TimeOnly.MinValue, zone);
-                var to = Calendar.At(day.AddDays(14), TimeOnly.MinValue, zone);
-                var lessons = await source.FetchAsync(state, from, to, stoppingToken);
-                await store.SaveScheduleAsync(state.UserId, lessons, source.Name, from, to, now, stoppingToken);
+                try { await store.GetAsync(state.UserId, stoppingToken); }
+                catch (DomainException ex) { logger.LogWarning("Campus sync failed: {Code}", ex.Code); }
             }
-            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { return; }
-            catch (Exception ex) when (ex is HttpRequestException or DomainException)
-            { logger.LogWarning("Schedule sync failed for user {UserId} ({ErrorType}); previous data retained.", state.UserId, ex.GetType().Name); }
-        }
+        } while (await timer.WaitForNextTickAsync(stoppingToken));
     }
 }

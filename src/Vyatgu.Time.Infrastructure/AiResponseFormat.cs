@@ -18,7 +18,7 @@ public static class AiResponseFormat
                 "properties": {
                   "action": {
                     "type": "string",
-                    "enum": ["task.upsert", "task.delete", "event.upsert", "event.delete", "note.upsert", "note.delete", "preferences.set", "plan.build"]
+                    "enum": ["task.upsert", "task.delete", "event.upsert", "event.delete", "event.occurrence", "note.upsert", "note.delete", "preferences.set", "plan.build"]
                   }
                 },
                 "additionalProperties": true
@@ -28,7 +28,7 @@ public static class AiResponseFormat
                 "properties": {
                   "action": {
                     "type": "string",
-                    "enum": ["free", "calendar", "statistics", "conflicts", "estimate", "notes", "adaptation"]
+                    "enum": ["free", "calendar", "statistics", "conflicts", "estimate", "notes", "adaptation", "campus"]
                   }
                 },
                 "additionalProperties": true

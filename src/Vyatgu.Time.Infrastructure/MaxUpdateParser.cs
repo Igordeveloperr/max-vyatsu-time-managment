@@ -2,7 +2,8 @@ using System.Text.Json;
 
 namespace Vyatgu.Time.Infrastructure;
 
-public sealed record IncomingMaxMessage(long UserId, string Text, string EventId, string? CallbackId = null);
+public sealed record IncomingMaxMessage(long UserId, string Text, string EventId, string? CallbackId = null,
+    string? AudioUrl = null, string? Navigation = null);
 
 public static class MaxUpdateParser
 {
@@ -15,6 +16,13 @@ public static class MaxUpdateParser
             var callback = update.GetProperty("callback");
             var payload = callback.TryGetProperty("payload", out var data) ? data.GetString() : null;
             var parts = payload?.Split(':', 2);
+            if (parts is { Length: 2 } && parts[0] == "nav")
+            {
+                var navId = callback.GetProperty("callback_id").GetString()!;
+                reason = "navigation";
+                return new(callback.GetProperty("user").GetProperty("user_id").GetInt64(), "",
+                    "callback:" + navId, navId, Navigation: parts[1]);
+            }
             if (parts is not { Length: 2 } || parts[0] is not ("confirm" or "reject" or "edit") || !Guid.TryParse(parts[1], out var id))
             { reason = "unsupported_callback"; return null; }
             var callbackId = callback.GetProperty("callback_id").GetString()!;
@@ -39,6 +47,18 @@ public static class MaxUpdateParser
         { reason = "bot_sender"; return null; }
         var body = message.GetProperty("body");
         var text = body.TryGetProperty("text", out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+        if (string.IsNullOrWhiteSpace(text) && body.TryGetProperty("attachments", out var attachments) &&
+            attachments.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var attachment in attachments.EnumerateArray())
+            {
+                if (!attachment.TryGetProperty("type", out var kind) || kind.GetString() != "audio" ||
+                    !attachment.TryGetProperty("payload", out var media) || !media.TryGetProperty("url", out var url)) continue;
+                reason = "voice";
+                return new(sender.GetProperty("user_id").GetInt64(), "", "message:" + body.GetProperty("mid").GetString(),
+                    AudioUrl: url.GetString());
+            }
+        }
         if (string.IsNullOrWhiteSpace(text)) { reason = "no_text"; return null; }
         reason = "accepted_message";
         return new(sender.GetProperty("user_id").GetInt64(), text, "message:" + body.GetProperty("mid").GetString());

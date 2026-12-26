@@ -8,7 +8,6 @@ public interface IScheduleSource
     Task<CalendarEvent[]> FetchAsync(Workspace workspace, DateTimeOffset from, DateTimeOffset to, CancellationToken ct);
 }
 
-// Explicit demo source. It never claims to authenticate with VyatGU or return official data.
 public sealed class DemoScheduleSource : IScheduleSource
 {
     public string Name => "demo-not-official";
@@ -16,22 +15,24 @@ public sealed class DemoScheduleSource : IScheduleSource
     public Task<CalendarEvent[]> FetchAsync(Workspace workspace, DateTimeOffset from, DateTimeOffset to, CancellationToken ct)
     {
         Calendar.ValidateRange(from, to);
-        var zone = Calendar.Zone(workspace.Preferences.TimeZoneId);
+        var zone = CampusTimetable.Zone;
         var first = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(from, zone).DateTime);
         var last = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(to, zone).DateTime);
         var lessons = new List<CalendarEvent>();
+        var preferences = workspace.Preferences;
+        var group = preferences.Group?.Split(' ')[0] ?? CampusTimetable.Groups[0];
+        var teacher = CampusTimetable.Teachers.FirstOrDefault(t => t == preferences.TeacherId) ?? CampusTimetable.Teachers[0];
         for (var day = first; day <= last; day = day.AddDays(1))
         {
             ct.ThrowIfCancellationRequested();
-            if (day.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday) continue;
-            for (var index = 0; index < 2; index++)
+            foreach (var lesson in CampusTimetable.Day(day))
             {
-                var start = Calendar.At(day, new TimeOnly(9 + index * 2, 0), zone);
-                if (start < from || start >= to) continue;
-                var discipline = index == 0 ? "Базы данных" : "Программирование";
-                lessons.Add(new(Guid.NewGuid(), $"[ДЕМО] {discipline}", start, start.AddMinutes(90),
-                    EventKind.Lesson, Discipline: discipline, Location: "Демонстрационный корпус",
-                    SourceId: $"demo:{workspace.UserId}:{day:yyyy-MM-dd}:{index}"));
+                if (lesson.Start < from || lesson.Start >= to) continue;
+                if (!(preferences.Roles.Contains(UserRole.Teacher) && lesson.Teacher == teacher ||
+                      (preferences.Roles.Length == 0 || preferences.Roles.Contains(UserRole.Student)) && lesson.Group == group)) continue;
+                lessons.Add(new(Guid.NewGuid(), $"[ДЕМО] {lesson.Subject} · {lesson.Group}", lesson.Start, lesson.End,
+                    EventKind.Lesson, Discipline: lesson.Subject, Location: $"Ауд. {lesson.Room} · {lesson.Teacher}",
+                    SourceId: $"campus:{day:yyyy-MM-dd}:{lesson.Room}:{lesson.Start:HHmm}"));
             }
         }
         return Task.FromResult(lessons.ToArray());

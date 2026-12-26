@@ -35,7 +35,7 @@ public class AssistantConversationTests : IAsyncLifetime
 
     public async Task InitializeAsync()
     {
-        store = new($"Data Source={database};Pooling=False"); await store.InitializeAsync();
+        store = new($"Data Source={database};Pooling=False", TimeProvider.System); await store.InitializeAsync();
         service = new(store, TimeProvider.System);
         options = new() { Endpoint = "https://example.test/chat", Model = "synthetic-model", ApiKey = "synthetic-token" };
         gate = new(store, options, TimeProvider.System); http = new(handler);
@@ -47,6 +47,78 @@ public class AssistantConversationTests : IAsyncLifetime
         gate.Dispose(); http.Dispose();
         foreach (var suffix in new[] { "", "-wal", "-shm" }) File.Delete(database + suffix);
         return Task.CompletedTask;
+    }
+
+    [Fact]
+    public async Task HelpAndPresenceChecksWorkWithoutModelEvenDuringSetup()
+    {
+        await assistant.ReplyAsync(42, "/setup", default);
+        var help = await assistant.ReplyAsync(42, "что ты можешь", default);
+        var ping = await assistant.ReplyAsync(42, "алеее", default);
+        Assert.Contains("ВятГУ Time", help.Text);
+        Assert.Contains("Я на связи", ping.Text);
+        Assert.Equal(0, handler.Calls);
+    }
+
+    [Fact]
+    public async Task CampusResourcesUseTheSameClassAndNoModel()
+    {
+        var day = new DateOnly(2026, 12, 28);
+        var lesson = CampusTimetable.Day(day).First();
+        foreach (var room in CampusTimetable.Rooms)
+            Assert.Contains(Enumerable.Range(0, 7).SelectMany(n => CampusTimetable.Day(day.AddDays(n))), c => c.Room == room);
+        Assert.All(CampusTimetable.Day(day).GroupBy(c => (c.Start, c.Room)), group => Assert.Single(group));
+        Assert.All(CampusTimetable.Day(day).GroupBy(c => (c.Start, c.Teacher)), group => Assert.Single(group));
+        foreach (var name in new[] { lesson.Room, lesson.Teacher, lesson.Group })
+        {
+            var agenda = CampusTimetable.Describe(day, name);
+            Assert.Contains(lesson.Subject, agenda);
+            Assert.Contains(lesson.Room, agenda);
+        }
+        var reply = await assistant.ReplyAsync(42, "занята ли аудитория 202 завтра в 11?", default);
+        Assert.Contains("202", reply.Text);
+        Assert.Equal(0, handler.Calls);
+    }
+
+    [Fact]
+    public async Task CorrectingProposalInvalidatesTheEarlierButton()
+    {
+        var initial = await assistant.ReplyAsync(42, "докинь задачу сдать отчёт завтра на час", default);
+        var edited = await assistant.ReplyAsync(42, "лучше на 30 минут", default);
+        Assert.Equal(30, edited.Preview!.Proposal.Request.Task!.EstimateMinutes);
+        await Assert.ThrowsAsync<DomainException>(() => service.ConfirmAsync(42, initial.Preview!.Proposal.Id, default));
+        await assistant.ReplyAsync(42, "да", default);
+        Assert.Equal(30, Assert.Single((await service.GetAsync(42, default)).Tasks).EstimateMinutes);
+    }
+
+    [Fact]
+    public async Task NaturalTaskCanBeRefinedAndConfirmedWithoutProvider()
+    {
+        var first = await assistant.ReplyAsync(42, "докинь задачу сдать лабу завтра", default);
+        Assert.Equal("сдать лабу", first.Preview!.Proposal.Request.Task!.Title);
+        var refined = await assistant.ReplyAsync(42, "лучше на 45 минут", default);
+        Assert.Equal(45, refined.Preview!.Proposal.Request.Task!.EstimateMinutes);
+        await assistant.ReplyAsync(42, "да", default);
+        var task = Assert.Single((await service.GetAsync(42, default)).Tasks);
+        Assert.NotNull(task.Deadline);
+        Assert.Equal(45, task.EstimateMinutes);
+        await assistant.ReplyAsync(42, "закрой задачу сдать лабу", default);
+        await assistant.ReplyAsync(42, "да", default);
+        var next = await assistant.ReplyAsync(42, "добавь задачу сделать лабу", default);
+        Assert.Equal(45, next.Preview!.Proposal.Request.Task!.EstimateMinutes);
+        Assert.Equal(0, handler.Calls);
+    }
+
+    [Fact]
+    public async Task AutomaticScheduleRefreshPreservesPendingProposal()
+    {
+        Assert.NotEmpty((await service.GetAsync(42, default)).Events);
+        await assistant.ReplyAsync(42, "докинь задачу", default);
+        await assistant.ReplyAsync(42, "купить тетрадь", default);
+        await service.GetAsync(42, default);
+        await assistant.ReplyAsync(42, "да", default);
+        Assert.Single((await service.GetAsync(42, default)).Tasks);
+        Assert.Equal(0, handler.Calls);
     }
 
     [Fact]
@@ -163,7 +235,7 @@ public class AssistantConversationTests : IAsyncLifetime
         await assistant.ReplyAsync(42, "студент", default);
         await assistant.ReplyAsync(42, "08:00-23:00", default);
         await assistant.ReplyAsync(42, "да", default);
-        await assistant.ReplyAsync(42, "/schedule", default);
+        await service.GetAsync(42, default);
         await assistant.ReplyAsync(42, "/task Подготовка|90|prep", default);
         await assistant.ReplyAsync(42, "да", default);
         var plan = await assistant.ReplyAsync(42, "/plan week", default);

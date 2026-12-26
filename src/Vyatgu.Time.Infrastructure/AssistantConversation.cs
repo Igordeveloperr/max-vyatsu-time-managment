@@ -7,10 +7,9 @@ namespace Vyatgu.Time.Infrastructure;
 
 public sealed partial class Assistant
 {
-    private const string Help = "ВятГУ Time\n/setup — настройка роли и часов работы\n/settings — настройки\n" +
-        "/schedule — обновить деморасписание\n/today — сегодня\n/week — неделя\n/tasks — задачи\n/free — окна сегодня\n/plan today или /plan week — предложить план\n" +
-        "/statistics — нагрузка на неделю\n/task название|минуты|категория — предложить задачу\n" +
-        "/ai — лимиты ИИ\n/reset — забыть контекст диалога\nВсе изменения требуют подтверждения. Расписание — демонстрационное.";
+    private const string Help = "ВятГУ Time · демо\nНапиши или отправь голосом, что нужно сделать.\n" +
+        "«Добавь задачу сдать лабу завтра» · «Когда свободна аудитория 202?» · «Что важного в почте?»\n" +
+        "Выбери раздел ниже. Изменения сохраняются после подтверждения.";
 
     public async Task<AssistantReply> ReplyAsync(long userId, string message, CancellationToken ct, string? requestId = null)
     {
@@ -20,14 +19,17 @@ public sealed partial class Assistant
         using var lease = await conversations.LockAsync(userId, ct);
         var conversation = await conversations.GetAsync(userId, ct);
         var state = await service.GetAsync(userId, ct);
-        var normalized = message.Trim().ToLowerInvariant();
+        message = Route(message);
+        if (message == "/ping") return new("Я на связи. Могу показать расписание, найти свободную аудиторию или помочь с задачами.");
+        if (message == "/help") return new(Help);
+        if (message == "/start") return new(Help);
+        var normalized = message.ToLowerInvariant();
         if (normalized == "/reset")
         {
             await conversations.SaveAsync(userId, new([]), ct);
             return new("Контекст диалога очищен. Задачи, настройки и план сохранены.");
         }
-        if (normalized == "/setup" || normalized == "/start" &&
-            (state.Preferences.Roles.Length == 0 || state.Preferences.Availability.Length == 0))
+        if (normalized == "/setup")
         {
             await conversations.SaveAsync(userId, conversation with { Wizard = "role", PendingProposalId = null }, ct);
             return new("ВятГУ Time. Начнём с настройки: ты студент, преподаватель или совмещаешь обе роли? " +
@@ -55,7 +57,7 @@ public sealed partial class Assistant
             result = await ReplyCoreAsync(userId, $"/{(accept ? "confirm" : "reject")} {pending}", conversation, requestId ?? Guid.NewGuid().ToString(), ct);
             conversation = conversation with { PendingProposalId = null, DraftChange = null };
         }
-        else if (conversation.Wizard is not null && !message.StartsWith('/'))
+        else if (conversation.Wizard is "role" or "availability" && !message.StartsWith('/') && !AddTask.IsMatch(message))
         {
             (conversation, result) = await SetupAsync(userId, state, conversation, normalized, ct);
         }
@@ -70,10 +72,18 @@ public sealed partial class Assistant
             result = await ReplyCoreAsync(userId, message, conversation, requestId ?? Guid.NewGuid().ToString(), ct);
             if (normalized.StartsWith("/confirm ", StringComparison.Ordinal) || normalized.StartsWith("/reject ", StringComparison.Ordinal))
                 conversation = conversation with { PendingProposalId = null, DraftChange = null };
-            else if (result.Preview is null && !IsReadOnly(message)) conversation = conversation with { PendingProposalId = null };
+            else if (result.Preview is null && !IsReadOnly(message) && !message.StartsWith('/'))
+                conversation = conversation with { PendingProposalId = null, DraftChange = null };
         }
+        if (result.Text.StartsWith("Как назвать задачу?", StringComparison.Ordinal))
+            conversation = conversation with { Wizard = "task" };
         if (result.Preview is { } preview)
-            conversation = conversation with { PendingProposalId = preview.Proposal.Id, DraftChange = null, Wizard = null };
+        {
+            if (conversation.PendingProposalId is { } old && old != preview.Proposal.Id &&
+                await store.GetProposalAsync(userId, old, ct) is { Status: "pending" })
+                await service.RejectAsync(userId, old, ct);
+            conversation = conversation with { PendingProposalId = preview.Proposal.Id, DraftChange = preview.Proposal.Request, Wizard = null };
+        }
         conversation.History.Add(new("user", message));
         conversation.History.Add(new("assistant", result.Text));
         var current = await service.GetAsync(userId, ct);
@@ -83,7 +93,7 @@ public sealed partial class Assistant
     }
 
     private static bool IsReadOnly(string message) => message.Trim().ToLowerInvariant().Split(' ', 2)[0] is
-        "/help" or "/today" or "/tasks" or "/week" or "/settings" or "/free" or "/statistics" or "/ai" or "/schedule" or
+        "/news" or "/login" or "/notes" or "/conflicts" or "/tomorrow" or "/help" or "/today" or "/tasks" or "/week" or "/settings" or "/free" or "/statistics" or "/ai" or "/mail" or
         "привет" or "здравствуй" or "здравствуйте";
 
     private async Task<(ConversationState, AssistantReply)> SetupAsync(long userId, Workspace state,
@@ -128,6 +138,8 @@ public sealed partial class Assistant
         var zone = Calendar.Zone(state.Preferences.TimeZoneId);
         var now = clock.GetUtcNow();
         var day = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(now, zone).DateTime);
+        if (state.Preferences.Availability.Length == 0 && message.StartsWith("/plan", StringComparison.Ordinal))
+            return new("Сначала задай рабочие часы в меню «Ещё» → «Настройка». Потом выбери «План».");
         var week = message.Contains("week", StringComparison.OrdinalIgnoreCase) || message.Contains("неделю", StringComparison.OrdinalIgnoreCase) ||
             message.StartsWith("/statistics", StringComparison.OrdinalIgnoreCase);
         var from = now;
@@ -135,7 +147,7 @@ public sealed partial class Assistant
         if (message.StartsWith("/free", StringComparison.OrdinalIgnoreCase))
         {
             var free = Calendar.Free(state, from, to);
-            return new(free.Length == 0 ? "Свободных рабочих интервалов сегодня нет. Проверить часы: /settings." :
+            return new(free.Length == 0 ? "Свободных рабочих интервалов сегодня нет. Проверь рабочие часы в профиле." :
                 string.Join('\n', free.Select(w => $"{TimeZoneInfo.ConvertTime(w.Start, zone):HH:mm}–{TimeZoneInfo.ConvertTime(w.End, zone):HH:mm}: {w.Minutes:0} мин.")), Data: free);
         }
         if (message.StartsWith("/statistics", StringComparison.OrdinalIgnoreCase))
@@ -156,13 +168,20 @@ public sealed partial class Assistant
     private object BuildContext(Workspace state, ConversationState conversation, string message)
     {
         var now = clock.GetUtcNow();
-        var tasks = state.Tasks.Where(t => t.State is TaskState.Todo or TaskState.InProgress)
-            .OrderBy(t => t.Deadline).ThenByDescending(t => t.Priority).Take(10).ToArray();
+        var terms = message.ToLowerInvariant().Split([' ', ',', '.', '?', '!'], StringSplitOptions.RemoveEmptyEntries)
+            .Where(t => t.Length >= 4).ToArray();
+        int Score(string value) => terms.Count(t => value.Contains(t[..Math.Min(5, t.Length)], StringComparison.OrdinalIgnoreCase));
+        var tasks = state.Tasks.OrderByDescending(t => Score(t.Title)).ThenBy(t => t.State)
+            .ThenBy(t => t.Deadline).ThenByDescending(t => t.Priority).Take(10).ToArray();
         return new
         {
-            now, preferences = state.Preferences, workspaceRevision = state.Revision,
+            now = TimeZoneInfo.ConvertTime(now, Calendar.Zone(state.Preferences.TimeZoneId)),
+            preferences = state.Preferences, workspaceRevision = state.Revision,
+            notes = state.Notes.OrderByDescending(n => Score(n.Text)).Take(4).Select(n => new { n.Id, text = n.Text[..Math.Min(200, n.Text.Length)] }),
+            feed = DemoCampus.Feed(now).Select(p => new { p.Source, p.Title, p.Summary }),
+            campus = new { CampusTimetable.Groups, CampusTimetable.Rooms, CampusTimetable.Teachers },
             tasks, totalTasks = state.Tasks.Count,
-            events = Calendar.Expand(state.Events, now, now.AddDays(7), state.Preferences.TimeZoneId).Take(20),
+            events = Calendar.Expand(state.Events, now, now.AddDays(7), state.Preferences.TimeZoneId).OrderByDescending(e => Score(e.Title)).Take(15),
             estimates = tasks.DistinctBy(t => (t.Category, t.Discipline)).Select(t => new
             { t.Category, t.Discipline, estimate = Planner.Estimate(state, t.Category, t.Discipline) }),
             draftChange = conversation.DraftChange, message,

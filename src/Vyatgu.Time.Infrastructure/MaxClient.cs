@@ -45,6 +45,36 @@ public sealed class MaxClient(HttpClient http, MaxOptions options)
             new { notification = "Обработано" }, "answer_callback", ct);
     }
 
+    public async Task ShowAsync(long userId, MenuPage page, string? callbackId, CancellationToken ct)
+    {
+        var body = new
+        {
+            text = page.Text.Length > 3900 ? page.Text[..3899] + "…" : page.Text,
+            attachments = new[]
+            {
+                new { type = "inline_keyboard", payload = new
+                {
+                    buttons = page.Rows.Select(row => row.Select(b => new { type = "callback", text = b.Text, payload = b.Payload }))
+                } }
+            }
+        };
+        if (callbackId is not null)
+        {
+            try
+            {
+                using var answer = await RequestAsync(HttpMethod.Post, "answers?callback_id=" + Uri.EscapeDataString(callbackId),
+                    new { message = body }, "answer_callback", ct);
+                return;
+            }
+            catch (MaxRequestException ex) when (ex.StatusCode is System.Net.HttpStatusCode.BadRequest or
+                System.Net.HttpStatusCode.NotFound or System.Net.HttpStatusCode.Forbidden)
+            {
+                // An expired button can no longer update its message. Send the page separately.
+            }
+        }
+        using var response = await RequestAsync(HttpMethod.Post, $"messages?user_id={userId}", body, "send_message", ct);
+    }
+
     public async Task SendAsync(long userId, string text, CancellationToken ct, Guid? proposalId = null)
     {
         var first = true;

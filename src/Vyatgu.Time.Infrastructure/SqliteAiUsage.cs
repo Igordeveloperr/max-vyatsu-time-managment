@@ -3,8 +3,7 @@ using Microsoft.Data.Sqlite;
 namespace Vyatgu.Time.Infrastructure;
 
 public sealed record AiReservation(string Status, int ReservedTokens, AiCompletion? Cached = null);
-public sealed record AiUsage(int GlobalCalls, int UserCalls, long ChargedTokens, int DailyCallLimit,
-    int UserCallLimit, long DailyTokenLimit, string DayUtc);
+public sealed record AiUsage(int GlobalCalls, int UserCalls, long ChargedTokens, string DayUtc);
 
 public sealed partial class SqliteWorkspaceStore
 {
@@ -16,6 +15,7 @@ public sealed partial class SqliteWorkspaceStore
                 id TEXT PRIMARY KEY, user_id INTEGER NOT NULL, day TEXT NOT NULL,
                 started INTEGER NOT NULL, charged_tokens INTEGER NOT NULL, result TEXT);
             CREATE INDEX IF NOT EXISTS ix_ai_calls_day ON ai_calls(day,user_id);
+            CREATE INDEX IF NOT EXISTS ix_ai_calls_started ON ai_calls(started);
             """;
         await command.ExecuteNonQueryAsync(ct);
     }
@@ -40,18 +40,11 @@ public sealed partial class SqliteWorkspaceStore
         {
             count.Transaction = tx;
             count.CommandText = """
-                SELECT COUNT(*),COALESCE(SUM(CASE WHEN user_id=$user THEN 1 ELSE 0 END),0),
-                COALESCE(SUM(charged_tokens),0),COALESCE(SUM(CASE WHEN started>$minute THEN 1 ELSE 0 END),0)
-                FROM ai_calls WHERE day=$day
+                SELECT COUNT(*) FROM ai_calls WHERE started>$minute
                 """;
-            count.Parameters.AddWithValue("$user", userId); count.Parameters.AddWithValue("$day", day);
             count.Parameters.AddWithValue("$minute", now.AddMinutes(-1).ToUnixTimeSeconds());
-            await using var reader = await count.ExecuteReaderAsync(ct);
-            await reader.ReadAsync(ct);
-            if (reader.GetInt32(0) >= options.DailyRequestLimit || reader.GetInt32(1) >= options.PerUserDailyRequestLimit)
-                return new("daily_limit", 0);
-            if (reader.GetInt64(2) + reserve > options.DailyTokenLimit) return new("token_limit", 0);
-            if (reader.GetInt32(3) >= options.RequestsPerMinute) return new("minute_limit", 0);
+            var recentCalls = (long)(await count.ExecuteScalarAsync(ct))!;
+            if (recentCalls >= options.RequestsPerMinute) return new("minute_limit", 0);
         }
         using var insert = db.CreateCommand(); insert.Transaction = tx;
         insert.CommandText = "INSERT INTO ai_calls(id,user_id,day,started,charged_tokens) VALUES($id,$user,$day,$now,$tokens)";
@@ -73,7 +66,7 @@ public sealed partial class SqliteWorkspaceStore
         await command.ExecuteNonQueryAsync(ct);
     }
 
-    public async Task<AiUsage> AiUsageAsync(long userId, AiOptions options, DateTimeOffset now, CancellationToken ct)
+    public async Task<AiUsage> AiUsageAsync(long userId, DateTimeOffset now, CancellationToken ct)
     {
         await using var db = await OpenAsync(ct);
         using var command = db.CreateCommand();
@@ -81,7 +74,6 @@ public sealed partial class SqliteWorkspaceStore
         command.CommandText = "SELECT COUNT(*),COALESCE(SUM(CASE WHEN user_id=$user THEN 1 ELSE 0 END),0),COALESCE(SUM(charged_tokens),0) FROM ai_calls WHERE day=$day";
         command.Parameters.AddWithValue("$user", userId); command.Parameters.AddWithValue("$day", day);
         await using var reader = await command.ExecuteReaderAsync(ct); await reader.ReadAsync(ct);
-        return new(reader.GetInt32(0), reader.GetInt32(1), reader.GetInt64(2), options.DailyRequestLimit,
-            options.PerUserDailyRequestLimit, options.DailyTokenLimit, day);
+        return new(reader.GetInt32(0), reader.GetInt32(1), reader.GetInt64(2), day);
     }
 }

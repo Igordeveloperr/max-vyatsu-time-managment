@@ -18,7 +18,7 @@ public static class JsonDefaults
 
 // A user's bounded workspace is one consistency boundary. CAS revision and a transaction protect
 // previews, schedule refreshes and writes from the bot and mini-app. No process-local locks.
-public sealed partial class SqliteWorkspaceStore(string connectionString) : IWorkspaceStore
+public sealed partial class SqliteWorkspaceStore(string connectionString, TimeProvider? demoClock = null) : IWorkspaceStore
 {
     public async Task InitializeAsync(CancellationToken ct = default)
     {
@@ -73,6 +73,20 @@ public sealed partial class SqliteWorkspaceStore(string connectionString) : IWor
     public async Task<Workspace> GetAsync(long userId, CancellationToken ct)
     {
         await using var db = await OpenAsync(ct);
+        var state = await ReadAsync(db, userId, null, ct);
+        if (demoClock is null) return state;
+        var now = demoClock.GetUtcNow();
+        var zone = Calendar.Zone(state.Preferences.TimeZoneId);
+        var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(now, zone).DateTime);
+        var start = Calendar.At(today, TimeOnly.MinValue, zone);
+        var end = Calendar.At(today.AddDays(28), TimeOnly.MinValue, zone);
+        var profile = $"{today:yyyyMMdd}:{state.Preferences.TimeZoneId}:{state.Preferences.Group}:{state.Preferences.TeacherId}:{string.Join(',', state.Preferences.Roles)}";
+        var key = $"campus.sync:{userId}";
+        if (await GetRuntimeAsync(key, ct) == profile) return state;
+        var source = new DemoScheduleSource();
+        var lessons = await source.FetchAsync(state, start, end, ct);
+        await SaveScheduleAsync(userId, lessons, source.Name, start, end, now, ct);
+        await SetRuntimeAsync(key, profile, ct);
         return await ReadAsync(db, userId, null, ct);
     }
 
@@ -152,19 +166,23 @@ public sealed partial class SqliteWorkspaceStore(string connectionString) : IWor
         foreach (var lesson in lessons) WorkspaceEditor.ValidateEvent(current, lesson);
         var distinct = lessons.DistinctBy(e => e.SourceId).ToArray();
         if (distinct.Length != lessons.Length) throw new DomainException("schedule_duplicates", "Повторяется идентификатор занятия.");
-        var previous = current.Events.Where(e => e.Kind == EventKind.Lesson && e.Start >= from && e.Start < to).ToArray();
+        var previous = current.Events.Where(e => e.Kind == EventKind.Lesson && e.Start >= from && e.Start < to &&
+            (source != "demo-not-official" || e.SourceId?.StartsWith("demo:", StringComparison.Ordinal) == true ||
+             e.SourceId?.StartsWith("campus:", StringComparison.Ordinal) == true)).ToArray();
         // Source IDs preserve note links and notification identity across repeated snapshots.
         var updated = distinct.Select(e => e with
         { Id = previous.FirstOrDefault(p => p.SourceId == e.SourceId)?.Id ?? e.Id }).ToArray();
+        if (current.Schedule.Source == source && previous.OrderBy(e => e.SourceId).SequenceEqual(updated.OrderBy(e => e.SourceId)))
+            return;
         var next = current with { Revision = current.Revision + 1, Events = [.. current.Events.Where(e =>
-            !(e.Kind == EventKind.Lesson && e.Start >= from && e.Start < to)), .. updated],
+            !previous.Contains(e)), .. updated],
             Schedule = new(source, now, null) };
         var removedIds = previous.Select(e => e.Id).Except(updated.Select(e => e.Id)).ToHashSet();
         next.Notes.RemoveAll(n => n.EventId is { } eventId && removedIds.Contains(eventId));
         await WriteAsync(db, next, tx, ct);
         var previousSummary = previous.OrderBy(e => e.SourceId).Select(e => new { e.SourceId, e.Title, e.Start, e.End, e.Location });
         var nextSummary = updated.OrderBy(e => e.SourceId).Select(e => new { e.SourceId, e.Title, e.Start, e.End, e.Location });
-        if (next.Preferences.NotificationsEnabled && !previousSummary.SequenceEqual(nextSummary))
+        if (next.Preferences.NotificationsEnabled && source != "demo-not-official" && !previousSummary.SequenceEqual(nextSummary))
         {
             var conflicts = Calendar.Conflicts(next, from, to);
             using var notice = db.CreateCommand(); notice.Transaction = tx;

@@ -1,7 +1,18 @@
 name: vyatgu-time
 
 services:
+  voice:
+    image: vyatgu-time-voice:local
+    build: ./voice
+    restart: unless-stopped
+    read_only: true
+    mem_limit: 768m
+    networks:
+      backend:
+        ipv4_address: 172.30.50.11
   api:
+    depends_on:
+      - voice
     image: vyatgu-time-api:local
     build:
       context: .
@@ -13,6 +24,7 @@ services:
     environment:
       ASPNETCORE_ENVIRONMENT: "${ASPNETCORE_ENVIRONMENT:-Development}"
       ASPNETCORE_HTTP_PORTS: "8080"
+      Voice__Endpoint: http://voice:8090/recognize
       Storage__Path: /app/data/vyatgu-time.db
       DevelopmentAuth__Enabled: "${DevelopmentAuth__Enabled:-true}"
       Max__Enabled: "${Max__Enabled:-false}"
@@ -22,9 +34,6 @@ services:
       Ai__Endpoint: "${Ai__Endpoint:-}"
       Ai__ApiKey: "${Ai__ApiKey:-}"
       Ai__Model: "${Ai__Model:-}"
-      Ai__DailyRequestLimit: "${Ai__DailyRequestLimit:-30}"
-      Ai__PerUserDailyRequestLimit: "${Ai__PerUserDailyRequestLimit:-10}"
-      Ai__DailyTokenLimit: "${Ai__DailyTokenLimit:-50000}"
       Ai__RequestsPerMinute: "${Ai__RequestsPerMinute:-6}"
       Ai__MaxOutputTokens: "${Ai__MaxOutputTokens:-600}"
       Ai__MaxInputCharacters: "${Ai__MaxInputCharacters:-16000}"

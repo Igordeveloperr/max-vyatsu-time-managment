@@ -43,23 +43,25 @@ public class AiBudgetTests : IAsyncLifetime
     { foreach (var suffix in new[] { "", "-wal", "-shm" }) File.Delete(database + suffix); return Task.CompletedTask; }
 
     [Fact]
-    public async Task DailyUserLimitPreventsExtraHttpCalls()
+    public async Task DailyCallCountDoesNotBlockRequests()
     {
-        var options = Options(); options.PerUserDailyRequestLimit = 1;
+        var options = Options();
         using var handler = new Handler(); using var http = new HttpClient(handler); using var gate = new AiRequestGate(store, options, clock);
         Assert.Null((await gate.CompleteAsync(http, 42, "a", Payload(), default)).Error);
-        Assert.Contains("лимит", (await gate.CompleteAsync(http, 42, "b", Payload(), default)).Error);
-        Assert.Equal(1, handler.Calls);
+        Assert.Null((await gate.CompleteAsync(http, 42, "b", Payload(), default)).Error);
+        Assert.Equal(2, handler.Calls);
     }
 
     [Fact]
-    public async Task GlobalLimitAppliesAcrossUsersAndSurvivesNewGate()
+    public async Task PreviousTokenUsageDoesNotBlockRequestsAfterRestart()
     {
-        var options = Options(); options.DailyRequestLimit = 1;
+        var options = Options();
         using var handler = new Handler(); using var http = new HttpClient(handler);
-        using (var first = new AiRequestGate(store, options, clock)) await first.CompleteAsync(http, 42, "a", Payload(), default);
+        await store.ReserveAiAsync("42:a", 42, 50000, options, clock.Now, default);
         using var second = new AiRequestGate(new($"Data Source={database};Pooling=False"), options, clock);
-        Assert.Contains("лимит", (await second.CompleteAsync(http, 43, "b", Payload(), default)).Error);
+        await store.CompleteAiAsync("42:a", new("{}", Tokens: 50000), 50000, default);
+        Assert.Equal(50000, (await store.AiUsageAsync(42, clock.Now, default)).ChargedTokens);
+        Assert.Null((await second.CompleteAsync(http, 43, "b", Payload(), default)).Error);
         Assert.Equal(1, handler.Calls);
     }
 
@@ -79,18 +81,17 @@ public class AiBudgetTests : IAsyncLifetime
     {
         var options = Options(); using var handler = new Handler(); using var http = new HttpClient(handler); using var gate = new AiRequestGate(store, options, clock);
         await gate.CompleteAsync(http, 42, "a", Payload(), default);
-        var usage = await store.AiUsageAsync(42, options, clock.Now, default);
+        var usage = await store.AiUsageAsync(42, clock.Now, default);
         Assert.Equal(42, usage.ChargedTokens);
         Assert.Equal(1, usage.GlobalCalls);
     }
 
     [Fact]
-    public async Task TokenBudgetAndInputCapBlockBeforeHttp()
+    public async Task InputCapBlocksBeforeHttp()
     {
-        var options = Options(); options.DailyTokenLimit = 10;
+        var options = Options();
         using var handler = new Handler(); using var http = new HttpClient(handler); using var gate = new AiRequestGate(store, options, clock);
-        Assert.Contains("бюджет", (await gate.CompleteAsync(http, 42, "a", Payload(), default)).Error);
-        options.DailyTokenLimit = 50000; options.MaxInputCharacters = 20;
+        options.MaxInputCharacters = 20;
         Assert.Contains("Контекст", (await gate.CompleteAsync(http, 42, "b", Payload(new string('a', 100)), default)).Error);
         Assert.Equal(0, handler.Calls);
     }
@@ -117,7 +118,7 @@ public class AiBudgetTests : IAsyncLifetime
         await gate.CompleteAsync(http, 42, "a", Payload(), default);
         Assert.NotNull(result.Error); Assert.DoesNotContain("secret", result.Error);
         Assert.Equal(1, handler.Calls);
-        Assert.True((await store.AiUsageAsync(42, options, clock.Now, default)).ChargedTokens > 42);
+        Assert.True((await store.AiUsageAsync(42, clock.Now, default)).ChargedTokens > 42);
     }
 
     [Fact]
@@ -141,12 +142,13 @@ public class AiBudgetTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task UtcDayBoundaryResetsBudget()
+    public async Task UtcDayBoundaryResetsUsageStatistics()
     {
-        var options = Options(); options.DailyRequestLimit = 1;
+        var options = Options();
         using var handler = new Handler(); using var http = new HttpClient(handler); using var gate = new AiRequestGate(store, options, clock);
         await gate.CompleteAsync(http, 42, "a", Payload(), default);
         clock.Now = clock.Now.AddDays(1);
+        Assert.Equal(0, (await store.AiUsageAsync(42, clock.Now, default)).GlobalCalls);
         Assert.Null((await gate.CompleteAsync(http, 42, "b", Payload(), default)).Error);
         Assert.Equal(2, handler.Calls);
     }

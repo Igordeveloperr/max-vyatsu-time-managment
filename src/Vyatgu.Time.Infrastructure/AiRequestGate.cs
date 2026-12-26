@@ -39,8 +39,6 @@ public sealed class AiRequestGate(SqliteWorkspaceStore store, AiOptions options,
             if (reservation.Cached is { } cached) return cached;
             if (reservation.Status != "reserved") return new(null, reservation.Status switch
             {
-                "daily_limit" => "На сегодня достигнут локальный лимит обращений к ИИ. Команды и подтверждения продолжают работать.",
-                "token_limit" => "Достигнут локальный дневной бюджет токенов. Запрос провайдеру не отправлен.",
                 "minute_limit" => "Слишком частые обращения к ИИ. Подождите минуту; запрос провайдеру не отправлен.",
                 _ => "Этот запрос уже обрабатывался. Повторно обращаться к ИИ не буду; проверьте результат или отправьте новый запрос."
             });

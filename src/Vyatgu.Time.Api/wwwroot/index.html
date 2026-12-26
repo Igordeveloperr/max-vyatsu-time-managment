@@ -1,0 +1,464 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>ВятГУ Time</title>
+<style>
+:root{font:16px/1.5 system-ui,sans-serif;color:#202539;background:#f3f5f9;--accent:#2449b9}
+*{box-sizing:border-box}
+body{margin:auto;max-width:950px;padding:20px}
+header,nav,.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+header{justify-content:space-between}
+h1{font-size:24px;margin:0}h2{font-size:20px;margin:8px 0 16px}
+small{color:#545f76}nav{margin:22px 0 12px}
+button,input,select,textarea{font:inherit;border-radius:12px;padding:10px 14px;border:1px solid #c8d0df;background:white;color:inherit}
+button{cursor:pointer;font-weight:600}button.active,button.primary{background:var(--accent);color:white;border-color:var(--accent)}
+button:disabled{opacity:.5}section,dialog{background:white;border:0;border-radius:20px;padding:20px;margin:14px 0;overflow-wrap:anywhere}
+dialog{margin:auto;width:min(94vw,530px);max-height:90vh}dialog::backdrop{background:#17264e80}
+form{display:grid;gap:12px}label{display:grid;gap:4px}input,select,textarea{width:100%;min-width:0}
+article{border-bottom:1px solid #e3e7ef;padding:14px 0}article:last-child{border:none}
+article strong{display:block}p{white-space:pre-wrap;overflow-wrap:anywhere}
+#status{color:#ab3321}#content{display:grid;gap:12px}#content section{margin:0}
+#ask{display:flex;flex-wrap:wrap}#prompt{flex:1 1 230px}#assistant{margin:15px 0}
+.metric{display:grid;grid-template-columns:1fr auto;gap:6px;margin:12px 0}
+progress{width:100%;grid-column:1/-1;accent-color:var(--accent)}
+@media(min-width:720px){#content{grid-template-columns:1fr 1fr}#content section:only-child{grid-column:1/-1}}
+body{max-width:1180px;background:#f2f5fa;color:#142540}
+header h1{letter-spacing:-.8px}
+nav{gap:6px}
+nav button{padding:8px 13px;border:none;background:transparent}
+section{box-shadow:0 2px 12px #10245408}
+.full{grid-column:1/-1}
+.metrics{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
+.metrics div{padding:13px;background:#f1f5fb;border-radius:14px}
+.metrics strong{font-size:26px;display:block;letter-spacing:-1px}
+.bars{display:flex;align-items:end;height:156px;gap:12px;padding-top:12px}
+.column{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:end;height:100%;gap:5px}
+.stack{width:60%;max-width:38px;display:flex;flex-direction:column-reverse;overflow:hidden;border-radius:6px 6px 0 0}
+.lesson{background:#4264d3}.work{background:#009778}.personal{background:#db9240}
+.legend{display:flex;gap:12px;flex-wrap:wrap;margin:10px 0}
+.legend i{display:inline-block;width:11px;height:11px;margin-right:6px;border-radius:2px}
+.scroll{overflow-x:auto}
+.gantt{min-width:660px;font-size:13px}
+.line{display:grid;grid-template-columns:170px 1fr;gap:10px;align-items:center;margin:6px 0}
+.track{position:relative;height:26px;background:repeating-linear-gradient(to right,#f3f5fa 0, #f3f5fa calc(100% / 7 - 1px),#ced6e8 calc(100% / 7 - 1px),#ced6e8 calc(100% / 7));border-radius:6px}
+.track button{position:absolute;min-width:4px;height:20px;top:3px;padding:0;border:0;border-radius:4px}
+.scale{display:grid;grid-template-columns:repeat(7,1fr);text-align:center}
+summary{cursor:pointer;color:var(--accent)}
+@media(max-width:600px){body{padding:12px}.metrics{grid-template-columns:1fr 1fr}section{padding:14px}.bars{gap:3px}.column{font-size:12px}}
+</style>
+</head>
+<body>
+<header><h1>ВятГУ Time <small>· демо</small></h1><button id="profile" hidden>Кабинет</button></header>
+<p id="status" role="alert"></p>
+<section id="access" hidden>
+<h2>Вход через MAX</h2>
+<form id="auth"><label>Нажми «Кабинет» в меню бота и вставь код из личного чата
+<input id="code" type="password" autocomplete="off" required></label>
+<button class="primary">Войти</button></form>
+</section>
+<div id="assistant" hidden>
+<form id="ask" class="row"><input id="prompt" placeholder="Спроси про пары или добавь задачу" required maxlength="8000">
+<button id="mic" type="button">Голос</button><button class="primary">Отправить</button></form>
+</div>
+<nav id="tabs"></nav>
+<main id="content"></main>
+<dialog id="dialog"><h2 id="heading"></h2><form id="form"></form><p id="error" role="alert"></p><button id="cancel">Отмена</button></dialog>
+<script>
+'use strict';
+const byId = id => document.getElementById(id);
+const initData = window.WebApp?.initData || new URLSearchParams(location.hash.slice(1)).get('WebAppData');
+let headers = initData ? {'X-Max-Init-Data':initData} : {};
+let data, page = 'Обзор';
+const dialog = byId('dialog'), form = byId('form'), content = byId('content');
+const node = (tag,text,cls) => {
+  const item = document.createElement(tag);
+  if(text !== undefined) item.textContent = text;
+  if(cls) item.className = cls;
+  return item;
+};
+function button(text,action,cls){
+  const item = node('button',text,cls);
+  item.type = 'button';
+  item.onclick = action;
+  return item;
+}
+async function api(path,body){
+  const response = await fetch('/api/'+path,{headers:{...headers,'Content-Type':'application/json'},
+    method:body===undefined?'GET':'POST',body:JSON.stringify(body),cache:'no-store'});
+  if(response.status===401 && path!=='login'){
+    data = null;
+    content.replaceChildren();
+    byId('tabs').replaceChildren();
+    byId('profile').hidden = true;
+    byId('assistant').hidden = true;
+    byId('access').hidden = false;
+    dialog.close();
+    throw Error('Срок входа истёк. Запроси новый код через /web.');
+  }
+  if(!response.ok) throw Error((await response.json().catch(()=>null))?.title || 'Ошибка сервера');
+  if(response.status!==204) return response.json();
+}
+async function refresh(){
+  try {
+    data = await api('dashboard');
+    byId('status').textContent = '';
+    byId('access').hidden = true;
+    byId('profile').hidden = false;
+    byId('assistant').hidden = false;
+    render();
+  } catch(e){byId('status').textContent=e.message}
+}
+byId('auth').onsubmit = e => {
+  e.preventDefault();
+  headers = {Authorization:'Bearer '+byId('code').value.trim()};
+  byId('code').value = '';
+  refresh();
+};
+byId('cancel').onclick = ()=>dialog.close();
+function open(title){
+  byId('heading').textContent = title;
+  byId('error').textContent = '';
+  form.replaceChildren();
+  if(!dialog.open) dialog.showModal();
+}
+function field(label,value,type='text'){
+  const line = node('label',label);
+  const input = node(type==='textarea'?'textarea':'input');
+  if(type!=='textarea') input.type=type;
+  input.value=value;
+  input.required=true;
+  line.append(input);
+  form.append(line);
+  return input;
+}
+function submit(label,action){
+  const save=node('button',label,'primary');
+  form.append(save);
+  form.onsubmit=async event=>{
+    event.preventDefault();
+    save.disabled=true;
+    try{await action()}catch(e){byId('error').textContent=e.message}
+    finally{save.disabled=false}
+  };
+}
+async function preview(path,body,summary){
+  const result=await api(path,body);
+  open('Подтвердить изменения');
+  const details = result.plan?.blocks.map(e=>date(e.start)+' · '+e.title).join('\n');
+  form.append(node('p',summary || details || result.proposal.summary));
+  for(const issue of [...result.conflicts,...(result.plan?.unscheduled || [])])
+    form.append(node('p',issue.message || issue.reason));
+  if(result.plan && !result.plan.blocks.length) {
+    form.append(node('p','Нет новых блоков для размещения.'));
+    return;
+  }
+  submit('Применить',async()=>{
+    await api('changes/'+result.proposal.id+'/confirm',{});
+    dialog.close();
+    await refresh();
+  });
+}
+function profile(){
+  open('Демокабинет ВятГУ');
+  form.append(node('small','Студент — student / demo. Преподаватель — teacher / demo. Используй только тестовые данные.'));
+  const login=field('Логин','student'),password=field('Пароль','','password');
+  submit('Войти',async()=>{
+    const role=login.value.trim().toLowerCase()==='student'?'Студент · ИВТ-21':'Преподаватель';
+    await preview('login',{login:login.value,password:password.value},role+'\n'+(data.preferences.availability.length?'Твои рабочие часы сохранятся.':'Рабочие часы по будням 16:00–21:00.'));
+    password.value='';
+  });
+}
+byId('profile').onclick=profile;
+const date = value => new Intl.DateTimeFormat('ru',{timeZone:data.preferences.timeZoneId,day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}).format(new Date(value));
+function editTask(task){
+  open(task?.id?'Изменить задачу':'Новая задача');
+  const title=field('Название',task?.title||'');
+  title.maxLength=300;
+  const minutes=field('Минуты',task?.estimateMinutes||60,'number');
+  minutes.min=1;minutes.max=43200;
+  const category=field('Категория',task?.category||'Учёба');
+  const deadline=field('Срок · '+data.preferences.timeZoneId,task?.deadline?.slice(0,16)||'','datetime-local');
+  deadline.required=false;
+  const offset = data.start.slice(-6);
+  submit('Проверить',()=>preview('changes/preview',{action:'task.upsert',task:{priority:2,splittable:true,dependsOn:[],...task,
+    title:title.value,category:category.value,deadline:deadline.value?deadline.value+':00'+offset:null,estimateMinutes:+minutes.value,minimumBlockMinutes:Math.min(task?.minimumBlockMinutes||30,+minutes.value)}},
+    title.value+' · '+minutes.value+' мин. · '+category.value+(deadline.value?' · до '+deadline.value.replace('T',' '):'')));
+}
+function panel(title){
+  const box=node('section');
+  box.append(node('h2',title));
+  content.append(box);
+  return box;
+}
+const duration = minutes => Math.floor(minutes/60)+' ч '+Math.round(minutes%60)+' мин';
+function overview(){
+  const stats=data.statistics;
+  const top=panel('Ближайшие 7 дней');
+  top.className='full';
+  const metrics=node('div',undefined,'metrics');
+  for(const [label,value] of [['Пары',duration(stats.lessonMinutes)],['Работа',duration(stats.plannedWorkMinutes)],
+      ['Свободно',duration(stats.freeMinutes)],['Просрочено',stats.overdueTasks]]){
+    const item=node('div');
+    item.append(node('small',label),node('strong',String(value)));
+    metrics.append(item);
+  }
+  top.append(metrics);
+  const chart=panel('Занятость по дням');
+  const legend=node('div',undefined,'legend');
+  for(const [label,cls] of [['Пары','lesson'],['Задачи','work'],['Личное','personal']]){
+    const tag=node('small',label);
+    tag.prepend(node('i',undefined,cls));
+    legend.append(tag);
+  }
+  chart.append(legend);
+  const bars=node('div',undefined,'bars');
+  const max=Math.max(1,...data.daily.map(d=>d.load.busyMinutes));
+  data.daily.forEach(d=>{
+    const col=node('div',undefined,'column'),stack=node('div',undefined,'stack');
+    const load=d.load;
+    const total=load.lessonMinutes+load.plannedWorkMinutes;
+    const parts=[load.lessonMinutes,load.plannedWorkMinutes,Math.max(0,load.busyMinutes-total)];
+    const sum=parts.reduce((a,b)=>a+b,0)||1;
+    stack.style.height=load.busyMinutes/max*100+'%';
+    parts.forEach((minutes,index)=>{
+      const part=node('div',undefined,['lesson','work','personal'][index]);
+      part.style.height=minutes/sum*100+'%';
+      part.title=duration(minutes);
+      stack.append(part);
+    });
+    col.append(node('small',(load.busyMinutes/60).toFixed(1)+' ч'),stack,node('span',d.date.slice(8,10)+'.'+d.date.slice(5,7)));
+    bars.append(col);
+  });
+  chart.append(bars);
+  const next=panel('Ближайшие сроки');
+  const tasks=data.tasks.filter(t=>t.deadline&&!['Cancelled','Done'].includes(t.state)).sort((a,b)=>Date.parse(a.deadline)-Date.parse(b.deadline));
+  if(!tasks.length) next.append(node('p','Нет задач со сроком.'));
+  for(const t of tasks.slice(0,4)) next.append(node('article',date(t.deadline)+' · '+t.title));
+  if(data.conflicts.length) next.append(button('Пересечения · '+data.conflicts.length,()=>{page='Неделя';render()}));
+  const box=panel('Диаграмма Ганта');
+  box.className='full';
+  const scroll=node('div',undefined,'scroll'),gantt=node('div',undefined,'gantt');
+  const scale=node('div',undefined,'line'),dates=node('div',undefined,'scale');
+  for(const d of data.daily) dates.append(node('small',d.date.slice(8,10)+'.'+d.date.slice(5,7)));
+  scale.append(node('small','Событие'),dates);
+  gantt.append(scale);
+  const start=Date.parse(data.start),end=Date.parse(data.end);
+  const rows=new Map();
+  for(const e of data.events){
+    const key=e.taskId||e.title;
+    if(!rows.has(key)) rows.set(key,[]);
+    rows.get(key).push(e);
+  }
+  for(const events of rows.values()){
+    const row=node('div',undefined,'line'),track=node('div',undefined,'track');
+    row.append(node('span',events[0].title.replace('[ДЕМО] ','')),track);
+    for(const e of events){
+      const left=Math.max(0,Date.parse(e.start)-start);
+      const right=Math.min(end,Date.parse(e.end))-start;
+      const bar=button('',()=>{
+        open(e.title);
+        form.append(node('p',date(e.start)+' — '+date(e.end)+'\n'+(e.location||'')));
+        const task=data.tasks.find(t=>t.id===e.taskId);
+        if(task)form.append(button('Изменить задачу',()=>editTask(task)));
+      },e.kind==='Lesson'?'lesson':e.kind==='Work'?'work':'personal');
+      bar.style.left=left/(end-start)*100+'%';
+      bar.style.width=(right-left)/(end-start)*100+'%';
+      bar.title=e.title+' · '+date(e.start)+' — '+date(e.end);
+      bar.setAttribute('aria-label',bar.title);
+      track.append(bar);
+    }
+    gantt.append(row);
+  }
+  if(!rows.size) gantt.append(node('p','Нет событий на неделе.'));
+  scroll.append(gantt);
+  box.append(scroll);
+}
+function timetable(){
+  const box=panel('Общее расписание · демо');
+  const selection=node('select'),day=node('input'),results=node('div');
+  day.type='date';
+  day.value=data.start.slice(0,10);
+  for(const [label,values] of [['Аудитории',data.campus.rooms],['Преподаватели',data.campus.teachers],['Группы',data.campus.groups]]){
+    const group=node('optgroup');
+    group.label=label;
+    for(const value of values) group.append(new Option(label==='Аудитории'?'Ауд. '+value:value,value));
+    selection.append(group);
+  }
+  async function show(){
+    const date=day.value,filter=selection.value;
+    if(!date)return;
+    try{
+      const all=await api('campus?date='+encodeURIComponent(date));
+      if(day.value!==date||selection.value!==filter)return;
+      const classes=all.filter(e=>[e.room,e.teacher,e.group].includes(filter));
+      results.replaceChildren();
+      let cursor='08:00';
+      for(const e of classes){
+        const start=e.start.slice(11,16),end=e.end.slice(11,16);
+        if(cursor<start)results.append(node('article',cursor+' – '+start+' · свободно'));
+        const lesson=node('article');
+        lesson.append(node('strong',start+' – '+end+' · '+e.subject),node('small',e.group+' · '+e.teacher+' · ауд. '+e.room));
+        results.append(lesson);
+        cursor=end;
+      }
+      if(cursor<'18:00')results.append(node('article',cursor+' – 18:00 · свободно'));
+    }catch(e){results.textContent=e.message}
+  }
+  selection.onchange=day.onchange=show;
+  box.append(selection,day,results);
+  show();
+}
+function render(){
+  content.replaceChildren();
+  byId('tabs').replaceChildren(...['Обзор','Неделя','Задачи','Расписание','Сводка','Заметки'].map(name=>
+    button(name,()=>{page=name;render()},page===name?'active':'')));
+  if(page==='Обзор') overview();
+  if(page==='Расписание') timetable();
+  if(page==='Неделя'){
+    const box=panel('Ближайшие 7 дней');
+    const controls=node('div',undefined,'row');
+    controls.append(button('Составить план',async()=>{      try{
+        const result=await api('assistant',{message:'/plan week'});
+        open('План на неделю');
+        form.append(node('p',result.text));
+        if(result.preview) submit('Применить',async()=>{
+          await api('changes/'+result.preview.proposal.id+'/confirm',{});
+          dialog.close();
+          await refresh();
+        });
+      }catch(e){byId('status').textContent=e.message}
+    },'primary'));
+    box.append(controls);
+    if(!data.events.length) box.append(node('p','На этой неделе событий нет.'));
+    for(const event of data.events){
+      const item=node('article');
+      item.append(node('small',date(event.start)+' – '+date(event.end).slice(-5)),node('strong',event.title),node('small',event.location||''));
+      box.append(item);
+    }
+    const issues=panel('Пересечения');
+    if(!data.conflicts.length) issues.append(node('p','На этой неделе пересечений нет.'));
+    data.conflicts.forEach(issue=>issues.append(node('p',issue.message)));
+  }
+  if(page==='Задачи'){
+    const box=panel('Мои задачи');
+    box.append(button('Добавить',()=>editTask(),'primary'));
+    for(const task of data.tasks){
+      const item=node('article');
+      item.append(node('strong',task.title),node('small',task.estimateMinutes+' мин. · '+task.category+(task.deadline?' · до '+date(task.deadline):'')));
+      const actions=node('div',undefined,'row');
+      actions.append(button('Изменить',()=>editTask(task)));
+      if(task.state==='Done') actions.append(node('span','Готово'));
+      else if(task.state==='Cancelled') actions.append(node('span','Отменена'));
+      else actions.append(button('Выполнено',()=>{
+        open('Завершить задачу');
+        form.append(node('p',task.title));
+        submit('Подтвердить',()=>preview('changes/preview',{action:'task.upsert',task:{...task,state:'Done'}},'Завершить «'+task.title+'»?'));
+      }));
+      item.append(actions);
+      box.append(item);
+    }
+  }
+  if(page==='Обзор'){
+    const stats=data.statistics,box=panel('Нагрузка за 7 дней');
+    const values=[['Пары',stats.lessonMinutes],['Работа по плану',stats.plannedWorkMinutes],['Свободные окна',stats.freeMinutes]];
+    for(const [title,value] of values){
+      const line=node('div',undefined,'metric'),bar=node('progress');
+      bar.max=Math.max(1,...values.map(v=>v[1]));
+      bar.value=value;
+      line.append(node('span',title),node('strong',Math.round(value)+' мин.'),bar);
+      box.append(line);
+    }
+    box.append(node('p','Просрочено задач: '+stats.overdueTasks));
+    const subjects=panel('Дисциплины');
+    for(const d of stats.disciplines) subjects.append(node('article',d.discipline+' · '+d.academicHours.toFixed(1)+' акад. ч.'));
+  }
+  if(page==='Заметки'){
+    const box=panel('Заметки');
+    const edit=note=>{
+      open('Заметка');
+      const text=field('Текст',note?.text||'','textarea');
+      submit('Проверить',()=>preview('changes/preview',{action:'note.upsert',note:{...note,text:text.value}},text.value));
+    };
+    box.append(button('Добавить',()=>edit(),'primary'));
+    for(const note of data.notes){
+      const item=node('article');
+      item.append(node('p',note.text),button('Изменить',()=>edit(note)));
+      box.append(item);
+    }
+  }
+  if(page==='Сводка'||page==='Обзор'){
+    const box=panel('ВятГУ · ФАВТ · почта');
+    for(const post of data.posts.slice(0,page==='Обзор'?3:undefined)){
+      const item=node('article');
+      item.append(node('small',post.source+' · '+date(post.published)),node('strong',post.title),node('p',post.summary||post.text));
+      if(post.summary) {
+        const details=node('details');
+        details.append(node('summary','Подробнее'),node('p',post.text));
+        item.append(details);
+      }
+      item.append(button('В задачу',()=>editTask({title:post.title,category:'Учёба'})));
+      box.append(item);
+    }
+  }
+}
+byId('ask').onsubmit=async event=>{
+  event.preventDefault();
+  const input=byId('prompt'),send=event.submitter;
+  if(!input.value.trim())return;
+  if(send)send.disabled=true;
+  try{
+    const result=await api('assistant',{message:input.value,requestId:crypto.randomUUID()});
+    input.value='';
+    open('Помощник');
+    form.append(node('p',result.text));
+    const id=result.preview?.proposal.id||result.confirmationId;
+    if(id) submit('Применить',async()=>{
+      await api('changes/'+id+'/confirm',{});
+      dialog.close();
+      await refresh();
+    });
+    else await refresh();
+  }catch(e){byId('status').textContent=e.message}
+  finally{if(send)send.disabled=false}
+};
+let recording;
+byId('mic').onclick=async()=>{
+  const mic=byId('mic');
+  if(recording){recording.stop();return}
+  let stream;
+  try{
+    stream=await navigator.mediaDevices.getUserMedia({audio:true});
+    const recorder=new MediaRecorder(stream);
+    const chunks=[];
+    recorder.ondataavailable=e=>chunks.push(e.data);
+    recorder.onstop=async()=>{
+      clearTimeout(timer);
+      stream.getTracks().forEach(track=>track.stop());
+      recording=null;
+      mic.disabled=true;
+      mic.textContent='Распознаю…';
+      try{
+        const response=await fetch('/api/voice',{method:'POST',headers,body:new Blob(chunks,{type:recorder.mimeType})});
+        if(!response.ok)throw Error('Не удалось распознать запись. Проверь доступ к микрофону и повтори.');
+        byId('prompt').value=(await response.json()).text;
+        byId('prompt').focus();
+      }catch(e){byId('status').textContent=e.message}
+      finally{mic.disabled=false;mic.textContent='Голос'}
+    };
+    recorder.start();
+    recording=recorder;
+    mic.textContent='Стоп';
+    const timer=setTimeout(()=>{if(recorder.state==='recording')recorder.stop()},59000);
+  }catch(e){
+    stream?.getTracks().forEach(track=>track.stop());
+    byId('status').textContent='Разреши доступ к микрофону в браузере.';
+  }
+};
+if(initData) refresh();
+else byId('access').hidden=false;
+</script>
+</body>
+</html>
